@@ -55,7 +55,7 @@ PREVIEW_HEIGHT = 480
 PREVIEW_VIDEO_KBPS = 600
 
 # 实时视频推流断流后的自动重连策略
-PREVIEW_RETRY_MAX = 0        # 连续失败重连次数上限；0=不限次数（外网中断恢复前一直重试）
+PREVIEW_RETRY_MAX = 1        # 连续失败重连次数上限；0=不限次数（外网中断恢复前一直重试）
 PREVIEW_RETRY_DELAY = 2      # 每次重连固定等待秒数（飞机常进出信号盲区，不逐级递增延时）
 PREVIEW_RETRY_RESET_SEC = 30 # 连续运行超过该时长视为稳定，失败计数清零
 PREVIEW_START_TIMEOUT = 12   # 播放命令的启动确认窗口秒数：期间进程未退出视为推流链路可用
@@ -70,7 +70,7 @@ PREVIEW_HW_DECODE = True
 # True = 不需要平台点「播放」，只要与后端通信成功（MQTT 已连接 + 设备注册通过）就自动推流；
 # 断网不撤销：进程由断流重连循环持续重试，链路恢复即自行续上，飞回来无需再点
 # False = 保持旧行为（只有平台下发 PlayVideo 才推流）
-AUTO_PREVIEW_PUSH = True
+AUTO_PREVIEW_PUSH = False
 
 # 自动推流地址模板：{sn}=设备SN（robot_sn 参数），{camera_id}=摄像头ID（camera01）
 # 平台下发过 PlayVideo 时优先沿用平台给的地址（含账号密码），本模板只在从未收到播放命令时使用
