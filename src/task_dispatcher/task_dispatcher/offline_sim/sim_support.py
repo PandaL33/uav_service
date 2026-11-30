@@ -288,11 +288,16 @@ def base_namespace(namespace: str) -> str:
 
 
 def truth_odom_topic(namespace: str, override: str = '') -> str:
-    """Gazebo 真值里程计话题（world -> base_footprint）。"""
+    """仿真位置来源话题（world -> base_footprint）。
+
+    注入器已不再发 <ns>/odometry 真值副本，仿真下唯一的位姿输出是
+    ev_odom_inject.py 的 /ev/out（normal 模式下即真值；drift/nan/stop 等
+    故障模式正是要验证的下游行为）。该话题为全局名，不随 namespace 变化，
+    单机仿真使用。namespace 参数保留仅为兼容既有调用。
+    """
     if override:
         return override
-    prefix = ns_prefix(namespace)
-    return f'{prefix}/odometry' if prefix else '/odometry'
+    return '/ev/out'
 
 
 def px4_odom_topic(namespace: str) -> str:

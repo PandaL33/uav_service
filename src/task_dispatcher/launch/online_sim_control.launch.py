@@ -20,7 +20,7 @@
          robot_sn:=UAV_SIM_01 mqtt_topic:=/UAV/UAV_SIM_01/dn
 
 组成（5 个进程）
-    - sim_pcl_pose_bridge   : <namespace>/odometry 真值 -> /pcl_pose
+    - sim_pcl_pose_bridge   : /ev/out（ev_odom_inject.py 输出，normal 模式即真值）-> /pcl_pose
                               （在线链路的位置来源是激光定位，仿真里没有，用桥补齐；
                                 换算与 QoS 和离线直喂共用 sim_support，同一份逻辑）
     - sim_uav_command_bridge: /uav_command(LAND 等) -> multirotor_communication 的 RKDroneCmd
@@ -268,7 +268,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true',
                               description='是否跟随 Gazebo 仿真时钟（仿真必须 true）'),
         DeclareLaunchArgument('truth_odom_topic', default_value='',
-                              description='Gazebo 真值里程计话题，留空自动用 <namespace>/odometry'),
+                              description='仿真位姿话题，留空自动用 /ev/out'),
         DeclareLaunchArgument('enable_pose_bridge', default_value='true',
                               description='是否启动 /pcl_pose 位姿桥；外部已有定位源时置 false'),
         DeclareLaunchArgument('enable_command_bridge', default_value='true',

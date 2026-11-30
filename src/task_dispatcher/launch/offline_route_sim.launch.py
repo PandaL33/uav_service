@@ -28,8 +28,9 @@
 
 关于位置来源
     在线由激光定位发布 /pcl_pose；离线仿真不提供这个话题，也不额外造话题——
-    调度节点内部直接订阅 Gazebo odom 真值(<namespace>/odometry)，把位姿喂给在线的
-    _pcl_pose_callback（SimOdomPoseFeeder），判到达/停滞 watchdog 的代码路径与在线一致。
+    调度节点内部直接订阅仿真位姿(/ev/out，ev_odom_inject.py 输出，normal 模式即真值)，
+    把位姿喂给在线的 _pcl_pose_callback（SimOdomPoseFeeder），判到达/停滞 watchdog 的
+    代码路径与在线一致。
     如外部已有 /pcl_pose，可用 feed_odom_pose:=false 退回在线原路径。
 
 关于命名空间
@@ -214,7 +215,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true',
                               description='是否跟随 Gazebo 仿真时钟（仿真必须 true）'),
         DeclareLaunchArgument('truth_odom_topic', default_value='',
-                              description='Gazebo 真值里程计话题（离线版的位置来源），留空自动用 <namespace>/odometry'),
+                              description='仿真位姿话题（离线版的位置来源），留空自动用 /ev/out'),
         DeclareLaunchArgument('feed_odom_pose', default_value='true',
                               description='true=直接订 odom 真值喂在线回调（默认，不依赖 /pcl_pose）；'
                                           'false=沿用外部已发布的 /pcl_pose'),

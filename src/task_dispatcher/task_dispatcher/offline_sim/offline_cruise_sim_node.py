@@ -18,9 +18,9 @@
     3. 地图同步: MapManager(HTTP 拉图) -> SimMapManager（update_pcd_map 直接返回成功）
     4. 导航服务: sudo systemctl start/stop ego_planner.service -> SimSubprocess 桩
        （只替换 cruise_uav_task_manager 模块内的 subprocess 名字，真 subprocess 不受影响）
-    5. 位置来源: 在线由激光定位发布 /pcl_pose；仿真里不造这个话题，直接订阅 Gazebo
-       odom 真值(<ns>/odometry)后调用在线的 _pcl_pose_callback 喂位姿
-       （SimOdomPoseFeeder），因此 Ros2TopicSubscriber 零改动
+    5. 位置来源: 在线由激光定位发布 /pcl_pose；仿真里不造这个话题，直接订阅仿真
+       位姿(/ev/out，ev_odom_inject.py 输出，normal 模式即真值)后调用在线的
+       _pcl_pose_callback 喂位姿（SimOdomPoseFeeder），因此 Ros2TopicSubscriber 零改动
     6. 命名空间: /fmu/in|out/... 为绝对名，仿真里载具带 /x500_depth_0/ 前缀，
        由启动文件用 remap 处理（不改代码）
 
@@ -457,8 +457,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--feed-odom-pose', default='true', choices=['true', 'false'],
                         help='位置来源：true=直接订阅 Gazebo odom 真值喂给在线 _pcl_pose 回调'
                              '（离线默认，不依赖 /pcl_pose 话题）；false=沿用外部已发布的 /pcl_pose')
-    parser.add_argument('--odom-topic', default='/x500_depth_0/odometry',
-                        help='Gazebo 真值里程计话题（world -> base_footprint）')
+    parser.add_argument('--odom-topic', default='/ev/out',
+                        help='仿真位姿话题（ev_odom_inject.py 输出，world -> base_footprint）')
     parser.add_argument('--pose-frame-id', default='map',
                         help='喂给在线回调的坐标系名（与在线一致用 map）')
     parser.add_argument('--max-wait', type=float, default=0.0,

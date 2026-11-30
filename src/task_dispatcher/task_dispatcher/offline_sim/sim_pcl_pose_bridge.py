@@ -5,14 +5,15 @@
 在线 task_dispatcher 的“航向来源”是激光定位节点发布的 /pcl_pose
 （Ros2TopicSubscriber 以 amcl_qos 订阅：RELIABLE + TRANSIENT_LOCAL + depth=1），
 仿真里没有这个节点。为不改任何在线代码，这里补一个转换节点：
-    <namespace>/odometry (nav_msgs/Odometry, world->base_footprint 真值)
+    /ev/out (nav_msgs/Odometry, world->base_footprint；ev_odom_inject.py 输出，
+             normal 模式即真值)
       -> /pcl_pose (geometry_msgs/PoseWithCovarianceStamped, frame_id=map)
 
 消息组装与 QoS 全部复用 sim_support（与离线节点直喂回调的换算完全同源），
 保证“离线测试验证过的到达判定/yaw/停滞 watchdog”与在线仿真跑的是同一份逻辑。
 
 用法（通常由 launch/online_sim_control.launch.py 拉起）：
-    python3 sim_pcl_pose_bridge.py --odom-topic /x500_depth_0/odometry --use-sim-time true
+    python3 sim_pcl_pose_bridge.py --odom-topic /ev/out --use-sim-time true
 """
 
 import argparse
@@ -29,8 +30,8 @@ logger = logging.getLogger('sim_pcl_pose_bridge')
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='Gazebo odom 真值 -> /pcl_pose 位姿桥（在线仿真用）')
-    parser.add_argument('--odom-topic', default='/x500_depth_0/odometry',
-                        help='Gazebo 真值里程计话题（world -> base_footprint）')
+    parser.add_argument('--odom-topic', default='/ev/out',
+                        help='仿真位姿话题（ev_odom_inject.py 输出，world -> base_footprint）')
     parser.add_argument('--pose-topic', default='/pcl_pose',
                         help='在线链路的位置话题名（绝对名，与 Ros2TopicSubscriber 订阅一致）')
     parser.add_argument('--frame-id', default='map',
