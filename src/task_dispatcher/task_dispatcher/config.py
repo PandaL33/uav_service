@@ -100,7 +100,7 @@ PERF_LOG_INTERVAL = 60     # 摘要打印周期（秒）
 # 上报内容落盘排查开关：默认关闭。排查平台坐标跳变时置 True 并重启 task_dispatcher。
 # 开启后会把每条 /pcl_pose 原始位姿与每条 MQTT 上报 payload 追加写入
 # UPLOAD_LOG_DIR 下按启动时间命名的 log 文件（每次启动一个文件）。
-ENABLE_UPLOAD_LOG = True
+ENABLE_UPLOAD_LOG = False
 UPLOAD_LOG_DIR = "/tmp"
 UPLOAD_LOG_PREFIX = "task_dispatcher_upload"
 
