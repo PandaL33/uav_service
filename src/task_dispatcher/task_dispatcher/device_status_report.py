@@ -12,6 +12,7 @@ from typing import Dict, Any, Optional, List
 import logging
 import paho.mqtt.client as mqtt
 from task_dispatcher.message_cache import message_cache_manager
+from .upload_log import log_upload
 import uuid
 
 
@@ -212,7 +213,8 @@ class DeviceStatusReport:
             "body": {
                 "deviceType": "uav",
                 "statusList": status_list,
-                # 本机坐标（无人机上报路径；x/y/z 缩到 1/10 适配平台显示，d 为偏航角不缩放）
+                # 本机坐标：调用方（_publish_device_status）已按 StatusReport 同款约定
+                # 处理（uav ÷20、yaw 转度），这里直接透传
                 "position": {
                     "x": round(device_state.get("position", {}).get("x", 0.0) , 3),
                     "y": round(device_state.get("position", {}).get("y", 0.0) , 3),
@@ -279,6 +281,7 @@ class DeviceStatusReport:
                         return
 
                     # 发布到MQTT
+                    log_upload('DeviceStatusReport', current_status)
                     result = self.mqtt_client.publish(
                         topic=self.mqtt_response_topic,
                         payload=report_json,

@@ -14,6 +14,7 @@ import logging
 import paho.mqtt.client as mqtt
 from task_dispatcher.message_cache import message_cache_manager
 from .config import ROBOT_TYPE
+from .upload_log import log_upload
 import uuid
 
 
@@ -208,6 +209,7 @@ class StatusReport:
                     return
                 
                 # 发布到MQTT
+                log_upload('StatusReport', current_status)
                 result = self.mqtt_client.publish(
                     topic=self.mqtt_response_topic,
                     payload=report_json,

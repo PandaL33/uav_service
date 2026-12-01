@@ -25,6 +25,7 @@ from .status_report import StatusReport
 from .device_status_report import DeviceStatusReport
 from .video_preview_manager import VideoPreviewManager
 from .service_manager import handle_service_list_request
+from .upload_log import log_upload
 import tf_transformations
 from action_msgs.msg import GoalStatusArray
 import requests  # 添加requests库用于HTTP请求
@@ -437,7 +438,15 @@ class Ros2TopicSubscriber:
             state = self.get_device_attitude_status()
             state.update(self.get_device_local_position_status())
             state.update(self.get_device_global_position_status())
-            state['position'] = self.get_position()
+            # position 必须与 StatusReport.pos 同一套坐标约定：
+            # uav 平台显示坐标约为实际 20 倍，机端上报坐标 ÷20 抵消；yaw 转为度。
+            # 不做同样处理的话，平台交替收到两种系数的坐标（1Hz 各一条），
+            # 表现为机位每秒在两个位置之间来回大幅跳变。
+            pos = self.get_position()
+            if ROBOT_TYPE == 'uav':
+                pos = {k: v / 20.0 for k, v in pos.items() if k != 'd'}
+                pos['d'] = math.degrees(pos.get('d', 0.0))
+            state['position'] = pos
             self._device_status_report.update_status(state)
         except Exception as e:
             logger.error(f'设备状态上报失败: {e}')
@@ -784,6 +793,17 @@ class Ros2TopicSubscriber:
                 # 转换为欧拉角（roll, pitch, yaw）
                 roll, pitch, yaw = tf_transformations.euler_from_quaternion([ox, oy, oz, ow])
                 self._robot_state['position']['d'] = yaw
+
+                # 排查用：记录 /pcl_pose 原始位姿（ENABLE_UPLOAD_LOG 关闭时不落盘）
+                log_upload('pcl_pose', {
+                    'x': msg.pose.pose.position.x,
+                    'y': msg.pose.pose.position.y,
+                    'z': msg.pose.pose.position.z,
+                    'yaw': yaw,
+                    'frame_id': msg.header.frame_id,
+                    'stamp': {'sec': msg.header.stamp.sec,
+                              'nanosec': msg.header.stamp.nanosec},
+                })
                 
                 # 更新姿态信息
                 #self._robot_state['orientation']['x'] = msg.pose.pose.orientation.x

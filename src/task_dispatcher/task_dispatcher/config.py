@@ -44,7 +44,7 @@ SEGMENT_DURATION = 300
 FORCE_FPS = None 
 
 # 实时视频推流帧率上限（预览推流按此抽帧，降低机载编码与上行带宽占用）
-PREVIEW_FPS = 5
+PREVIEW_FPS = 25
 
 # 预览输出分辨率高度（像素）：宽度按输入比例自动计算并取偶数；0=不缩放，保持相机原始分辨率
 # 仅重编码档位（CODEC="h265"）生效；copy 档位无法加滤镜，此处配置不会生效
@@ -97,6 +97,13 @@ DISABLE_QOS_EVENT_CALLBACKS = True
 ENABLE_PERF_LOG = False
 PERF_LOG_INTERVAL = 60     # 摘要打印周期（秒）
 
+# 上报内容落盘排查开关：默认关闭。排查平台坐标跳变时置 True 并重启 task_dispatcher。
+# 开启后会把每条 /pcl_pose 原始位姿与每条 MQTT 上报 payload 追加写入
+# UPLOAD_LOG_DIR 下按启动时间命名的 log 文件（每次启动一个文件）。
+ENABLE_UPLOAD_LOG = True
+UPLOAD_LOG_DIR = "/tmp"
+UPLOAD_LOG_PREFIX = "task_dispatcher_upload"
+
 # 是否进行起飞前设备状态自检
 ENABLE_PREFLIGHT_CHECK = True
 
@@ -114,4 +121,4 @@ RAINFALL_THRESHOLD = 0
 
 # ================= 航点失效降级策略 =================
 # 连续多少个（不同）航点不可达后触发返航；单个航点会先重试 3 次再跳过
-WAYPOINT_CONSEC_LIMIT = 3
+WAYPOINT_CONSEC_LIMIT = 5
