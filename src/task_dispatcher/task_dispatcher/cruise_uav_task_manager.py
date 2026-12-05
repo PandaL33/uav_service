@@ -13,7 +13,7 @@ import rclpy
 import asyncio
 import subprocess
 from std_msgs.msg import String, Empty
-from px4_msgs.msg import VehicleCommand, VehicleStatus, OffboardControlMode
+from px4_msgs.msg import VehicleStatus
 from rkdrone_msgs.srv import RKDroneCmd
 from typing import Dict, List, Optional, Any, Tuple
 from task_dispatcher.ros2_topic_subscriber import Ros2TopicSubscriber
@@ -31,11 +31,11 @@ from requests.auth import HTTPBasicAuth
 from .config import ROBOT_TYPE, PCD_FILE_PATH, ENABLE_MANUAL_CONTROL, AUTH_CONFIG
 from .config import ENABLE_PREFLIGHT_CHECK, ENABLE_DOCK_CONTROL, WIND_SPEED_THRESHOLD, RAINFALL_THRESHOLD  # 引入配置文件中的URL和点云文件路径
 from .config import WAYPOINT_CONSEC_LIMIT  # 连续不可达航点数 → 返航的阈值
-from uav_command_sender import UavCommandSender
 from dock_control_client import DockControlClient
 from ros_client_cache import lazy_client
 from task_dispatcher.preflight_check_node import PreFlightCheckNode
 from task_dispatcher.uav_action_manager import UavActionManager
+from uav_command_sender import get_rkdrone_cmd_client
 from auth_utils import AuthManager
 from task_dispatcher.pcd_chunk_upload import FileChunkUploader
 import open3d as o3d
@@ -102,8 +102,6 @@ class CruiseUavTaskManager:
         self.point_cloud_persistor.set_upload_callback(self.upload_point_cloud_to_file_server)
         # 巡检录像功能
         self.rtst_record_manager = RtspRecordManager(server_url)
-        # ros2_uav_service 控制指令发送
-        self.uav_command_sender = UavCommandSender(node, topic_name='/uav_command')
         # 机舱控制
         self.dock_control_client = DockControlClient(node)
         # 降落后「闭合推杆 → 打开充电」串行线程（与点云上传并行执行）
@@ -118,15 +116,6 @@ class CruiseUavTaskManager:
         if ENABLE_DOCK_CONTROL:
             threading.Thread(target=self._dock_charge_watchdog_loop, daemon=True,
                              name='dock_charge_watchdog').start()
-        # offboard 心跳监听：ego_planner.service（含 rkdrone_communication）启动后
-        # 才会持续发布 /fmu/in/offboard_control_mode，用它确认通信链路已就绪再切 OFFBOARD
-        self._offboard_mode_last_time = 0.0
-        self.offboard_mode_sub = self.node.create_subscription(
-            OffboardControlMode,
-            '/fmu/in/offboard_control_mode',
-            self._offboard_control_mode_callback,
-            10,
-        )
         # RKDroneCmd 命令通道（飞行控制指令唯一写者是 rkdrone_communication）
         self.rkdrone_cmd_client = None
         self.rkdrone_cmd_service = ''
@@ -416,10 +405,9 @@ class CruiseUavTaskManager:
         # 先停规划，把控制权交回飞控，避免 planner 的 offboard 设定点与 PX4 原生 LAND 抢控制
         self._publish_stop_planning()
         try:
-            self.uav_command_sender.send_command('LAND')
-            return True
+            return self.uav_action_manager.land()
         except Exception as e:
-            logger.error(f"[迫降] 下发 LAND 失败: {e}")
+            logger.error(f"[迫降] 请求 comms LAND 失败: {e}")
             return False
 
     # ==================================================================================
@@ -597,9 +585,12 @@ class CruiseUavTaskManager:
                     self.task_paused = False
                 status, message = TaskStatus.COMPLETED.value, f'RESUMED 已继续任务 {paused_task}'
             elif kind == 'LAND':
-                self.uav_action_manager.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_NAV_LAND)
-                logger.info(f'[即时指令] {kind}（迫降语义）已下发 PX4 原生 LAND（落地后由 comms 自动上锁）')
-                status, message = self._finish_after_descent(kind, params)
+                land_accepted = self.uav_action_manager.land()
+                if not land_accepted:
+                    status, message = TaskStatus.ABORTED.value, 'comms 未受理 LAND'
+                else:
+                    logger.info(f'[即时指令] {kind}（迫降语义）已由 comms 执行 LAND（落地后由 comms 自动上锁）')
+                    status, message = self._finish_after_descent(kind, params)
             elif kind == 'RTL':
                 status, message = self._return_home_straight(action_id, params)
             elif kind == 'RTL_ROUTE':
@@ -705,52 +696,36 @@ class CruiseUavTaskManager:
         subprocess.Popen(['sudo', 'systemctl', 'stop', 'ego_planner.service'])
         logger.info('停止ego_planner.service服务操作完成')
 
-    def _offboard_control_mode_callback(self, msg: OffboardControlMode):
-        self._offboard_mode_last_time = time.time()
-
     def _wait_offboard_control_mode(self, timeout: float = 120.0, freshness: float = 2.0) -> bool:
-        """等待 /fmu/in/offboard_control_mode 心跳（由 ego_planner.service 内的
-        rkdrone_communication 发布）。收到一帧且距当前不超过 freshness 秒即视为链路就绪。"""
+        """等待 comms 的 /rkdrone/cmd 服务就绪，不订阅高频 PX4 心跳。
+
+        保留原方法名，避免扩大任务流程 diff；freshness 已无对应订阅，仅为
+        兼容现有调用签名保留。
+        """
+        del freshness
         start_time = time.time()
         deadline = start_time + timeout
         last_log_time = start_time
-        logger.info(f'等待 /fmu/in/offboard_control_mode 心跳（最长 {timeout}s）...')
+        logger.info(f'等待 rkdrone_communication 命令服务（最长 {timeout}s）...')
         while time.time() < deadline and rclpy.ok():
-            if self._offboard_mode_last_time > 0:
-                age = time.time() - self._offboard_mode_last_time
-                if age <= freshness:
-                    logger.info(f'已检测到 /fmu/in/offboard_control_mode 心跳，距上一帧 {age:.2f}s')
-                    return True
+            remaining = max(0.1, min(1.0, deadline - time.time()))
+            client = self._get_rkdrone_cmd_client(wait_timeout=remaining)
+            if client is not None and client.service_is_ready():
+                logger.info('rkdrone_communication 命令服务已就绪')
+                return True
             if time.time() - last_log_time >= 5.0:
                 last_log_time = time.time()
-                logger.info('仍在等待 /fmu/in/offboard_control_mode 心跳...')
+                logger.info('仍在等待 rkdrone_communication 命令服务...')
             time.sleep(0.1)
-        logger.error(f'等待 /fmu/in/offboard_control_mode 心跳超时（{timeout}s）')
+        logger.error(f'等待 rkdrone_communication 命令服务超时（{timeout}s）')
         return False
 
     def _get_rkdrone_cmd_client(self, wait_timeout: float = 5.0):
-        """惰性解析并缓存 RKDroneCmd 服务客户端（飞行控制指令的唯一写者是 rkdrone_communication）。
-
-        真机无命名空间时为 /rkdrone/cmd；多机仿真下 comms 在 /rkdrone/<ns>/cmd，
-        从 ROS 图里挑选唯一的 RKDroneCmd 服务。
-        """
-        if self.rkdrone_cmd_client is not None:
-            return self.rkdrone_cmd_client
-        candidates = [name for name, types in self.node.get_service_names_and_types()
-                      if 'rkdrone_msgs/srv/RKDroneCmd' in types]
-        if '/rkdrone/cmd' in candidates:
-            service_name = '/rkdrone/cmd'
-        elif len(candidates) == 1:
-            service_name = candidates[0]
-        else:
-            logger.error(f'无法唯一确定 RKDroneCmd 服务: {candidates}')
-            return None
-        self.rkdrone_cmd_service = service_name
-        self.rkdrone_cmd_client = self.node.create_client(RKDroneCmd, service_name)
-        if wait_timeout > 0 and not self.rkdrone_cmd_client.wait_for_service(timeout_sec=wait_timeout):
-            logger.warning(f'RKDroneCmd 服务 {service_name} 在 {wait_timeout}s 内未就绪')
-        logger.info(f'RKDroneCmd 服务: {service_name}')
-        return self.rkdrone_cmd_client
+        """复用节点级共享的 RKDroneCmd 客户端，避免重复创建 DDS 实体。"""
+        client = get_rkdrone_cmd_client(self.node, wait_timeout=wait_timeout)
+        self.rkdrone_cmd_client = client
+        self.rkdrone_cmd_service = getattr(self.node, '_shared_rkdrone_cmd_service', '')
+        return client
 
     def _engage_offboard_mode(self, timeout: float = 10.0) -> Tuple[bool, str]:
         """经 /rkdrone/cmd 请求切 OFFBOARD，并确认 PX4 的 nav_state 真的进入 OFFBOARD。
@@ -1425,10 +1400,9 @@ class CruiseUavTaskManager:
                         self.reset_status()
                         return
 
-                # 开盖后的起飞前准备：先起导航服务，再确认 offboard 心跳，最后切 OFFBOARD。
-                # 顺序原因：ego_planner.service 内含 rkdrone_communication，只有它启动后
-                # /fmu/in/offboard_control_mode 才有信号；无该信号时 PX4 会拒绝 OFFBOARD，
-                # 未接遥控器时还会退回 LOITER，导致随后的 preflight 自检必然失败。
+                # 开盖后的起飞前准备：先起导航服务，再确认 comms 命令通道，最后切 OFFBOARD。
+                # 顺序原因：ego_planner.service 内含 rkdrone_communication；服务未就绪时
+                # 无法请求 OFFBOARD，未接遥控器时 PX4 还可能退回 LOITER，导致 preflight 失败。
                 # 开盖后的起飞前准备失败（地图/规划服务）同样需要回滚机库
                 try:
                     map_file_id = body['mapFileId']
@@ -1446,10 +1420,10 @@ class CruiseUavTaskManager:
                     self._dock_rollback_after_takeoff_failure(task_id)
                     raise
 
-                # 等待 offboard 心跳（ego_planner / rkdrone_communication 就绪）
+                # 等待 comms 命令服务（ego_planner / rkdrone_communication 就绪）
                 if not self._wait_offboard_control_mode():
                     self._abort_before_takeoff(
-                        task_id, '未检测到 /fmu/in/offboard_control_mode 心跳，ego_planner 通信节点未就绪')
+                        task_id, 'rkdrone_communication 命令服务未就绪，ego_planner 通信节点启动异常')
                     return
 
                 # 切换到 OFFBOARD：走 /rkdrone/cmd 命令通道，飞行控制指令唯一写者是 rkdrone_communication

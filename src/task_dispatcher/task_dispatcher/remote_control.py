@@ -344,18 +344,18 @@ class RemoteControl:
         """处理起飞"""
         logger.info(f'收到{act_name}命令')
         if self.uav_command_sender.send_command(f'TAKEOFF:{height}'):
-            logger.info('起飞成功')
+            logger.info('起飞指示已发布，实际起飞由 comms 执行')
         else:
-            logger.error('起飞失败')
+            logger.error('起飞指示发布失败')
         
         # self.uav_command_sender.shutdown()
     def _call_uav_land(self, act_name, argv):
         """处理降落"""
         logger.info(f'收到{act_name}命令')
         if self.uav_command_sender.send_command('LAND'):
-            logger.info('降落成功')
+            logger.info('降落指示已发布，实际降落由 comms 执行')
         else:
-            logger.error('降落失败')
+            logger.error('降落指示发布失败')
         
         # self.uav_command_sender.shutdown()
     def _call_uav_flight_command(self, act_name, argv, message_data=None):

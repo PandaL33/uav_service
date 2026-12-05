@@ -1,14 +1,10 @@
 import logging
 import json
-from rclpy.client import Client
-import threading
-import numpy as np
-from px4_msgs.msg import TrajectorySetpoint
-from px4_msgs.msg import VehicleCommand
 from px4_msgs.msg import VehicleStatus
 from geometry_msgs.msg import PoseStamped
-from typing import Optional, Dict, Any
+from typing import Optional
 from task_dispatcher.ros2_topic_subscriber import Ros2TopicSubscriber
+from uav_command_sender import call_rkdrone_cmd
 import math
 import gpiod
 import time
@@ -31,12 +27,6 @@ class UavActionManager:
         self.node = node
         self.topic_subscriber: Optional[Ros2TopicSubscriber] = topic_subscriber
         
-        self.vehicle_command_publisher = self.node.create_publisher(
-            VehicleCommand,
-            '/fmu/in/vehicle_command',
-            10
-        )
-        
         self.uav_current_state = "IDLE"
         self.is_landed = False
         self.is_armed = False
@@ -47,28 +37,18 @@ class UavActionManager:
         self.log_interval = 5.0  # 设置间隔为 5 秒
         
         logger.info('执行动作管理器初始化完成')
-    def publish_vehicle_command(self, command, param1=0.0, param2=0.0, param7=0.0):
-        """发布车辆命令"""
-        msg = VehicleCommand()
-        msg.param1 = param1
-        msg.param2 = param2
-        msg.param7 = param7
-        msg.command = command
-        msg.target_system = 1
-        msg.target_component = 1
-        msg.source_system = 1
-        msg.source_component = 1
-        msg.from_external = True
-        msg.timestamp = int(self.node.get_clock().now().nanoseconds / 1000)  # 时间戳（微秒）
-        self.vehicle_command_publisher.publish(msg)
-        
+    def _call_comms(self, command: str) -> bool:
+        """飞控命令统一由 comms 出口执行，本层只请求并记录受理结果。"""
+        success, message = call_rkdrone_cmd(self.node, command)
+        if success:
+            logger.info(message)
+        else:
+            logger.error(message)
+        return success
+
     def disarm(self):
-        """发送命令使无人机上锁"""
-        self.publish_vehicle_command(
-            VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM,
-            0.0
-        )
-        logger.debug("发送上锁命令")
+        """请求 comms 上锁；重试与强制上锁条件由 comms 监护。"""
+        return self._call_comms('DISARM')
         
     def exec_land_command(self):
         """处理降落状态"""
@@ -112,39 +92,25 @@ class UavActionManager:
                         last_arming_state = arming_state
                     if arming_state == VehicleStatus.ARMING_STATE_DISARMED:
                         logger.info('无人机已上锁，任务完成')
-                        # 切换到定点飞行模式（Position 模式）
-                        time.sleep(2)
-                        self.engage_position_mode()
                         self.current_state = 'IDLE'
                         self.is_landed = False
-                        return            
-                    else:
-                        # 持续发送上锁命令直到成功（PX4 需重复发送确保上锁），日志只打印一次
-                        if not disarm_logged:
-                            robot_pos = self.topic_subscriber.get_position()
-                            logger.info(f'执行降落和上锁命令，当前点位置: ({robot_pos})')
-                            disarm_logged = True
-                        # self.land()
-                        self.disarm()
-                    time.sleep(0.2) 
+                        return
+                    elif not disarm_logged:
+                        # comms 负责降落监护和上锁重试；这里只等待，不再并发直发 DISARM。
+                        robot_pos = self.topic_subscriber.get_position()
+                        logger.info(f'等待 comms 完成降落和上锁，当前点位置: ({robot_pos})')
+                        disarm_logged = True
+                    time.sleep(0.2)
                           
             time.sleep(0.5)
             
     def land(self):
-        """发送降落命令"""
-        self.publish_vehicle_command(
-            VehicleCommand.VEHICLE_CMD_NAV_LAND
-        )
-        logger.info("发送降落命令:Land command sent")
+        """请求 comms 执行 LAND 及其 SZD/降落监护。"""
+        return self._call_comms('LAND')
 
     def engage_position_mode(self):
-        """启用定点飞行模式（Position 模式）"""
-        self.publish_vehicle_command(
-            VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
-            1.0,  # 主模式
-            9.0  # POSITION 模式
-        )
-        logger.info("切换到定点飞行模式（Position 模式）")
+        """请求 comms 切换 Position 模式。"""
+        return self._call_comms('POSITION')
         
     def _uav_is_flying_to_point(self, target_position):
         """
