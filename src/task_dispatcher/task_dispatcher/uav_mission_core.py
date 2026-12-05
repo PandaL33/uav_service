@@ -25,6 +25,11 @@ class UavMissionCore():
     """
 
     def __init__(self, node, topic_subscriber):
+        # 已废弃：该类仍保留旧的 offboard/trajectory/vehicle_command 直写，
+        # 与 C++ comms 统一执行权冲突。当前无现役构造路径；禁止重新实例化。
+        raise RuntimeError(
+            'UavMissionCore is deprecated; use UavMissionManager/RKDroneCmd '
+            'through rkdrone_communication. Direct FMU writers are forbidden.')
 
         self.node = node
         self.topic_subscriber: Optional[Ros2TopicSubscriber] = topic_subscriber

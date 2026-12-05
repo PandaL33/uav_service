@@ -656,12 +656,35 @@ class TaskDispatcherNode(Node):
         """1Hz 执行层心跳（/mission_event，source=executor）。
 
         safety 侧 2.5s 未收到即判 TASK_LAYER_ALIVE=0；复用任务事件通道，不新增话题。
+        同时携带真实任务占用状态，供 RC 手飞断链保护区分“无任务”和“任务暂停中”。
         """
+        manager = getattr(self, 'cruise_uav_task_manager', None)
+        if manager is None:
+            task_state, mission_phase = 'UNKNOWN', 'NO_MANAGER'
+        else:
+            thread = getattr(manager, '_task_thread', None)
+            if getattr(manager, 'task_paused', False):
+                task_state, mission_phase = 'PAUSED', 'PAUSED'
+            elif getattr(manager, 'instant_cmd', None):
+                task_state = 'ACTIVE'
+                mission_phase = str(manager.instant_cmd)
+            elif getattr(manager, 'is_executing', False):
+                task_state, mission_phase = 'ACTIVE', 'EXECUTING'
+            elif thread is not None and thread.is_alive():
+                task_state, mission_phase = 'ACTIVE', 'FINISHING'
+            else:
+                task_state, mission_phase = 'IDLE', 'IDLE'
+        seq = int(getattr(self, '_task_state_seq', 0)) + 1
+        self._task_state_seq = seq
         payload = {
             'event': 'HEARTBEAT',
             'source': 'executor',
             'flight_epoch': 'NA',
             'goal_seq': 'NA',
+            'task_active': task_state in ('ACTIVE', 'PAUSED'),
+            'task_state': task_state,
+            'task_seq': seq,
+            'mission_phase': mission_phase,
         }
         self.mission_event_pub.publish(String(
             data=json.dumps(payload, ensure_ascii=False, separators=(',', ':'))))
