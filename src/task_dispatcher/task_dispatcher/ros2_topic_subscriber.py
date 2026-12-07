@@ -438,15 +438,8 @@ class Ros2TopicSubscriber:
             state = self.get_device_attitude_status()
             state.update(self.get_device_local_position_status())
             state.update(self.get_device_global_position_status())
-            # position 必须与 StatusReport.pos 同一套坐标约定：
-            # uav 平台显示坐标约为实际 20 倍，机端上报坐标 ÷20 抵消；yaw 转为度。
-            # 不做同样处理的话，平台交替收到两种系数的坐标（1Hz 各一条），
-            # 表现为机位每秒在两个位置之间来回大幅跳变。
-            pos = self.get_position()
-            if ROBOT_TYPE == 'uav':
-                pos = {k: v / 20.0 for k, v in pos.items() if k != 'd'}
-                pos['d'] = math.degrees(pos.get('d', 0.0))
-            state['position'] = pos
+            # position 必须与 StatusReport.pos 同一套坐标约定，统一走 get_report_position
+            state['position'] = self.get_report_position()
             self._device_status_report.update_status(state)
         except Exception as e:
             logger.error(f'设备状态上报失败: {e}')
@@ -881,7 +874,7 @@ class Ros2TopicSubscriber:
             if len(cruises) == 1:
                 taskId = cruises[0].get('taskId', '')
             data['taskId'] = taskId
-            position = self.get_position()
+            position = self.get_report_position()
             if position:
                 data['pos'] = {
                     'd': position.get('d', 0.0),
@@ -951,7 +944,22 @@ class Ros2TopicSubscriber:
         """
         with self._lock:
             return self._robot_state['position'].copy()
-    
+
+    def get_report_position(self) -> Dict[str, float]:
+        """对外上报用的本机位姿，与 StatusReport.pos 保持同一套坐标约定。
+
+        无人机：坐标 ÷20（平台显示约为实际 20 倍）、yaw 弧度转度；
+        其他机器人保持原值。凡是要把本机位姿写进 MQTT 报文的路径
+        （StatusReport / DeviceStatusReport / KeepAlive / ActionReport /
+        AlarmNotify）都应调用本方法，避免多源报文坐标系不一致。
+        """
+        pos = self.get_position()
+        if ROBOT_TYPE == 'uav':
+            out = {k: v / 20.0 for k, v in pos.items() if k != 'd'}
+            out['d'] = math.degrees(pos.get('d', 0.0))
+            return out
+        return pos
+
     def get_battery_info(self) -> Dict[str, Any]:
         """
         获取电池信息

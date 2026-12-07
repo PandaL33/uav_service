@@ -1072,7 +1072,8 @@ class CruiseUavTaskManager:
                 #'error': error_msg if error_msg else 'ok',
                 'body': {
                     'taskId': task_id,
-                    'pos': self.ros_topic_subscriber.get_position(),
+                    # 与 StatusReport.pos 同一套坐标约定（uav ÷20、yaw 转度）
+                    'pos': self.ros_topic_subscriber.get_report_position(),
                     'message': error_msg if error_msg else 'ok',
                     #'status': status,
                     'taskProgress': taskProgress,

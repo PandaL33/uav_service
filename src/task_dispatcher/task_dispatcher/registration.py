@@ -345,7 +345,9 @@ class Registration:
                     
                     # 更新位置和电池信息
                     if 'status' in subscribe_config:
-                        position = self.status_provider.get_position()
+                        # 与 StatusReport.pos 同一套坐标约定（uav ÷20、yaw 转度），
+                        # 否则心跳每 60s 会把平台机位拉到 20 倍处。
+                        position = self.status_provider.get_report_position()
                         if position:
                             body['status']['pos'] = {
                                 'd': position.get('d', 0.0),
