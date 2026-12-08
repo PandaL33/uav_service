@@ -114,8 +114,28 @@ class UavMissionManager:
             )
             self._takeoff_thread.start()
 
+    def _prepare_position_before_arm(self, status) -> bool:
+        """disarmed 时先确保 POSITION，避免残留 OFFBOARD/HOLD 下 ARM 被拒。
+
+        返回是否可以继续 ARM。已 armed 的调用方不应进入本函数。
+        """
+        if status.nav_state == VehicleStatus.NAVIGATION_STATE_POSCTL:
+            return True
+        accepted, message = call_rkdrone_cmd(self.node, 'POSITION')
+        if not accepted:
+            logger.error(f'手动起飞 POSITION 未受理：{message}')
+            return False
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            status = self.topic_subscriber.get_vehicle_status()
+            if status is not None and status.nav_state == VehicleStatus.NAVIGATION_STATE_POSCTL:
+                return True
+            time.sleep(0.2)
+        logger.error('手动起飞中止：等待 PX4 切换到 POSITION 超时')
+        return False
+
     def _manual_takeoff_worker(self, height: float):
-        """一次性 ARM -> TAKEOFF -> OFFBOARD 编排；所有 PX4 命令经 comms。"""
+        """一次性 POSITION -> ARM -> TAKEOFF -> OFFBOARD 编排；所有 PX4 命令经 comms。"""
         if self.topic_subscriber is None:
             logger.error('手动起飞失败：没有共享 PX4 状态缓存')
             return
@@ -125,6 +145,8 @@ class UavMissionManager:
             logger.error('手动起飞失败：尚无 vehicle_status')
             return
         if status.arming_state != VehicleStatus.ARMING_STATE_ARMED:
+            if not self._prepare_position_before_arm(status):
+                return
             accepted, message = call_rkdrone_cmd(self.node, 'ARM')
             if not accepted:
                 logger.error(f'手动起飞 ARM 未受理：{message}')
