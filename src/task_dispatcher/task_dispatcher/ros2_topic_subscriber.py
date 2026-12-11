@@ -17,6 +17,7 @@ from geometry_msgs.msg import PoseWithCovarianceStamped
 import threading
 import json
 import math
+import time
 from typing import Dict, Any, Optional, Callable
 import logging
 import copy 
@@ -160,6 +161,8 @@ class Ros2TopicSubscriber:
             logger.info('Device status report feature enabled')
         
         # 初始化状态数据字典
+        #: /pcl_pose 最后一次回调的本机单调时钟；旧缓存不能用于停滞判定。
+        self._last_pcl_pose_mono: Optional[float] = None
         self._robot_state = {
             'position': {'x': 0.0, 'y': 0.0, 'z': 0.0, 'd': 0.0},
             'orientation': {'x': 0.0, 'y': 0.0, 'z': 0.0, 'w': 0.0},
@@ -786,6 +789,7 @@ class Ros2TopicSubscriber:
                 # 转换为欧拉角（roll, pitch, yaw）
                 roll, pitch, yaw = tf_transformations.euler_from_quaternion([ox, oy, oz, ow])
                 self._robot_state['position']['d'] = yaw
+                self._last_pcl_pose_mono = time.monotonic()
 
                 # 排查用：记录 /pcl_pose 原始位姿（ENABLE_UPLOAD_LOG 关闭时不落盘）
                 log_upload('pcl_pose', {
@@ -944,6 +948,17 @@ class Ros2TopicSubscriber:
         """
         with self._lock:
             return self._robot_state['position'].copy()
+
+    def get_position_if_fresh(self, max_age_s: float) -> Optional[Dict[str, float]]:
+        """返回新鲜的 /pcl_pose 位置；从未收到或已停更返回 None。
+
+        停滞 watchdog 必须用它而不是 get_position()：后者会无限期保留最后
+        一帧旧值，在定位停更时把“未知”误算成“没有推进”。
+        """
+        last = self._last_pcl_pose_mono
+        if last is None or time.monotonic() - last > max(0.0, max_age_s):
+            return None
+        return self.get_position()
 
     def get_report_position(self) -> Dict[str, float]:
         """对外上报用的本机位姿，与 StatusReport.pos 保持同一套坐标约定。

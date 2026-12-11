@@ -19,6 +19,9 @@ setup(
          glob('launch/endpoint_config.py')),
         (os.path.join('share', package_name, 'launch'),
          glob('launch/*.json')),
+        # 纯逻辑测试随源码安装，便于在机载板/仿真环境直接 python3 运行。
+        (os.path.join('lib', package_name),
+         glob('task_dispatcher/test_*.py')),
         # 仿真适配件（sim_support/离线节点/桥脚本/示例航线）：
         # 让 launch/offline_route_sim 与 launch/online_sim_control 支持按包名启动
         (os.path.join('share', package_name, 'offline_sim'),

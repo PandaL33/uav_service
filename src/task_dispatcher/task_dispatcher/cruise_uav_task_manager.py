@@ -161,6 +161,9 @@ class CruiseUavTaskManager:
         # 与 perform_action 返回值（STALLED）共同计入不可达判定（时间窗去重防双计）。
         self.mission_event_sub = self.node.create_subscription(
             String, "/mission_event", self._mission_event_callback, 10)
+        # 与 PerformActionManager 共享同一 safety 快照，避免等待循环与编排
+        # 对同一拍状态得出不同结论。
+        self.safety_gate = self.perform_action_manager.safety_gate
         self.last_obstacle_ts = 0.0   # 同 reason 去重时间窗起点
         self._unreachable_dedup_win = 2.0  # 2s 内同一 reason 只计一次（间隔 >=2s 视为新的有效上报）
 
@@ -1218,9 +1221,22 @@ class CruiseUavTaskManager:
                     # 2、处理move动作（含航点失效判定：同点重试≥3跳点 / 连续 WAYPOINT_CONSEC_LIMIT 点不可达返航 / 返航遇障迫降）
                     with self._lock:
                         self.goal_seq_counter += 1
+                    self.perform_action_manager.goal_seq = self.goal_seq_counter
+                    self.perform_action_manager.flight_epoch = getattr(
+                        self, 'flight_epoch', 'NA')
                     skipped_current = False
                     while True:  # 同一航点重试循环
                         result_action = self.perform_action_manager.perform_action_walk_to_pos_3d(pos)
+                        if result_action.get('safety_abort'):
+                            logger.warning(
+                                '任务航线由 safety 终端状态接管，停止跳点/返航编排：'
+                                f'{self.safety_gate.state}/{self.safety_gate.reason}')
+                            self._report_task_status(
+                                task_id, TaskStatus.ABORTED.value,
+                                f'safety 接管：{self.safety_gate.state}/'
+                                f'{self.safety_gate.reason}')
+                            self.rtst_record_manager.stop_recording()
+                            return
                         if result_action.get('success', False):
                             # 到达成功：重置同点重试与连续跨点失败累计
                             with self._lock:

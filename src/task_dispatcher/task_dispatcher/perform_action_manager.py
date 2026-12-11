@@ -19,6 +19,10 @@ import threading
 import numpy as np
 from uav_command_sender import UavCommandSender
 from ros_client_cache import lazy_client
+try:  # 包导入（colcon/console_scripts）与直接把包目录加入 PYTHONPATH 均兼容
+    from .safety_gate import ABORT_ROUTE, PAUSE, RUN, TaskSafetyGate
+except ImportError:
+    from safety_gate import ABORT_ROUTE, PAUSE, RUN, TaskSafetyGate
 
 # 配置日志
 logger = logging.getLogger('perform_action_manager')
@@ -100,8 +104,52 @@ class PerformActionManager:
         self._mission_event_sub = self.node.create_subscription(
             String, "/mission_event", self._on_mission_event, 10)
 
+        # ARMED 接管时冻结停滞/不可达判定；SHADOW 不改变任务行为。
+        self.safety_gate = TaskSafetyGate()
+        self._safety_state_sub = self.node.create_subscription(
+            String, "/safety_state", self._on_safety_state, 10)
+        self.pose_max_age_s = 0.5
+        #: 当前航点尝试身份（由编排层设置）；旧目标事件不得污染新尝试。
+        self.goal_seq: Optional[int] = None
+        self.flight_epoch = 'NA'
+        self.attempt_id = ''
+        self._current_target_xyz: Optional[tuple] = None
+        self._current_goal_stamp_ns = 0
 
         logger.info('执行动作管理器初始化完成')
+
+    def _on_safety_state(self, msg) -> None:
+        self.safety_gate.on_message(msg)
+
+    def begin_goal_attempt(self, goal_seq=None, flight_epoch=None) -> str:
+        """开始一次航点尝试并返回 planner 事件回带用的 attempt_id。"""
+        if goal_seq is not None:
+            self.goal_seq = goal_seq
+        if flight_epoch is not None:
+            self.flight_epoch = str(flight_epoch)
+        self.attempt_id = f'{time.time_ns()}'
+        return self.attempt_id
+
+    def _event_matches_current_goal(self, data: Dict[str, Any]) -> bool:
+        """按目标坐标过滤跨目标迟到事件。
+
+        旧 planner 不带 target 字段时保持兼容；新版事件必须与当前目标
+        在 0.15m 内。仅过滤明显不同的目标，不依赖消息到达顺序。
+        """
+        event_stamp = str(data.get('goal_stamp_ns', '') or '')
+        if event_stamp and self._current_goal_stamp_ns:
+            if event_stamp != str(self._current_goal_stamp_ns):
+                return False
+        target = data.get('target')
+        if not target or self._current_target_xyz is None:
+            return True
+        try:
+            parts = [float(v) for v in str(target).split(',')]
+            if len(parts) < 3:
+                return True
+            return math.dist(parts[:3], self._current_target_xyz) <= 0.15
+        except (TypeError, ValueError):
+            return True
     
     def angle_to_quat(self, angle_rad, axis='z'):
         """
@@ -235,6 +283,8 @@ class PerformActionManager:
             return
         if data.get('source', '') != 'planner':
             return
+        if not self._event_matches_current_goal(data):
+            return
         reason = data.get('reason', '')
         if reason not in ('OBSTACLE', 'PLAN_FAILED', 'REPLAN_FAILED'):
             return
@@ -317,7 +367,11 @@ class PerformActionManager:
     def _get_current_target_dist(self, tx: float, ty: float, tz: float) -> Optional[float]:
         """返回当前无人机到目标点的水平距离；取不到位置返回 None"""
         try:
-            robot_pos = self.topic_subscriber.get_position()
+            if hasattr(self.topic_subscriber, 'get_position_if_fresh'):
+                robot_pos = self.topic_subscriber.get_position_if_fresh(
+                    self.pose_max_age_s)
+            else:
+                robot_pos = self.topic_subscriber.get_position()
             if not robot_pos:
                 return None
             rx = float(robot_pos.get('x', 0.0))
@@ -394,6 +448,9 @@ class PerformActionManager:
             # 下发本航点速度（仅在速度变化时发，并等待 planner ack）
             self._ensure_speed(pos)
 
+            # 每次 perform_action 调用是一次独立尝试；planner 事件据此隔离。
+            self.begin_goal_attempt(self.goal_seq, self.flight_epoch)
+
             # 发送目标点给导航服务
             while True:
                 if self.stop_action:
@@ -405,9 +462,12 @@ class PerformActionManager:
 
                 # 清空导航到目标位置状态
                 # self.topic_subscriber.set_navigate_to_pose_status(None)
-                # 1.将目标点发送给导航服务
+                # header.stamp 仍用于 TF 查询，不能塞自定义 attempt ID。
                 pose_msg = PoseStamped()
                 pose_msg.header.stamp = self.node.get_clock().now().to_msg()
+                self._current_goal_stamp_ns = (
+                    pose_msg.header.stamp.sec * 1_000_000_000
+                    + pose_msg.header.stamp.nanosec)
                 pose_msg.header.frame_id = "map"
 
                 
@@ -415,7 +475,8 @@ class PerformActionManager:
                 y_pos = self.safe_float(pos.get("y"), 0.0)
                 z_pos = self.safe_float(pos.get("z"), 0.0)
                 yaw = self.safe_float(pos.get("d"), 0.0)
-                
+                self._current_target_xyz = (x_pos, y_pos, z_pos)
+
                 pose_msg.pose.position.x = x_pos
                 pose_msg.pose.position.y = y_pos
                 pose_msg.pose.position.z = z_pos
@@ -446,6 +507,27 @@ class PerformActionManager:
                 st_planner_suppress_logged = False  # "planner 上报不可达时抑制到达判定"只提示一次
                 while True:
                     self.goal_pose_pub_3d.publish(pose_msg)
+
+                    safety_action = self.safety_gate.action()
+                    if safety_action == ABORT_ROUTE:
+                        logger.warning(
+                            'safety 已进入终端降落/返航，终止当前航线动作：'
+                            f'{self.safety_gate.state}/{self.safety_gate.reason}')
+                        return {
+                            'success': False,
+                            'message': 'SAFETY_ABORT_ROUTE: terminal safety state',
+                            'safety_abort': True,
+                        }
+                    if safety_action == PAUSE:
+                        # 安全接管/状态过期期间不把悬停或旧位置计成停滞。
+                        st_stall_accum = 0.0
+                        st_last_dist = None
+                        st_last_sample_t = time.time()
+                        with self._lock:
+                            self._planner_unreach_t = None
+                            self._planner_obstacle_t = None
+                        time.sleep(0.2)
+                        continue
 
                     if self.stop_action:
                         logger.info(f'收到停止指令，飞行动作提前结束, 当前坐标点: {self.topic_subscriber.get_position()}')
@@ -495,7 +577,8 @@ class PerformActionManager:
                     with self._lock:
                         planner_obstacle_t = self._planner_obstacle_t
                     if (planner_obstacle_t is not None and
-                            now_t - planner_obstacle_t >= self.planner_unreach_win):
+                            now_t - planner_obstacle_t >= self.planner_unreach_win
+                            and self.safety_gate.action() == RUN):
                         logger.error(f'planner 上报目标在障碍内，{now_t - planner_obstacle_t:.1f}s 后仍不可达，判定不可达: '
                                      f'目标(x={x}, y={y}, z={z})')
                         self._publish_mission_event(
@@ -514,7 +597,8 @@ class PerformActionManager:
                     with self._lock:
                         planner_unreach_t = self._planner_unreach_t
                     if (planner_unreach_t is not None and
-                            now_t - planner_unreach_t >= self.planner_unreach_win):
+                            now_t - planner_unreach_t >= self.planner_unreach_win
+                            and self.safety_gate.action() == RUN):
                         logger.error(f'planner 上报不可达后 {now_t - planner_unreach_t:.1f}s 仍无恢复推进，判定不可达: '
                                      f'目标(x={x}, y={y}, z={z})')
                         self._publish_mission_event(
