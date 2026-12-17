@@ -84,9 +84,11 @@ AUTO_PUSH_CHECK_INTERVAL = 5
 # 0 或负数 = 常驻订阅（最早的行为）
 # 实测 CPU = 消息轮次 × 节点实体数（本轮次下每轮重建约 2.8ms、每实体约 47us），
 # 所以降低到达频率与降低实体数是乘性收益；采样建/销的代价约为此前实测的 1/200
-ATTITUDE_SAMPLE_PERIOD = 1.0          # /fmu/out/vehicle_attitude：仅供 1Hz 状态上报使用
-BATTERY_SAMPLE_PERIOD = 1.0           # /fmu/out/battery_status：供上报与起飞自检取电量/电压
-LOCAL_POSITION_SAMPLE_PERIOD = 0.1    # /fmu/out/vehicle_local_position：最快消费方为 10Hz
+# 注意：曾开启按需采样（1s/0.1s）导致 DDS 端点每 0.1s 反复建删，xrce agent CPU 数分钟内
+# 爬升到 100% 并触发 PX4 ping 超时重连；当前全部置 0 保持常驻订阅，勿随意调回非零。
+ATTITUDE_SAMPLE_PERIOD = 0.0          # /fmu/out/vehicle_attitude：仅供 1Hz 状态上报使用
+BATTERY_SAMPLE_PERIOD = 0.0           # /fmu/out/battery_status：供上报与起飞自检取电量/电压
+LOCAL_POSITION_SAMPLE_PERIOD = 0.0    # /fmu/out/vehicle_local_position：最快消费方为 10Hz
 
 # 是否禁用 rclpy 默认的 QoS 事件处理器：实测占重建集 33/59，禁用后约降到 27
 # 代价是不再打印“对端 QoS 不兼容”告警（可开 ENABLE_PERF_LOG 用 0Hz 反推）
