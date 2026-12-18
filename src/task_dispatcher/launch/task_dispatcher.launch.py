@@ -39,7 +39,10 @@ def generate_launch_description():
         executable='task_dispatcher_node',
         name='task_dispatcher_node',
         output='screen',
-        prefix=['taskset -c 0,1,2,3'],  # 绑定CPU核心0,1,2,3
+        # 只绑 cpu3(A55)：cpu0 承担 ttyS0 串口中断(与 PX4 的 uXRCE 链路)，
+        # task_dispatcher 常驻订阅后单核约 45~60%，放 cpu0 会与串口中断抢同一个核。
+        # 注意 prefix 必须是单个字符串，列表拆元素会被 launch 拼成 "taskset-c3" 导致启动失败。
+        prefix=['taskset -c 3'],  # 绑定CPU核心3，避开串口中断所在的cpu0
         parameters=[
             {
                 'mqtt_broker': mqtt_broker,
