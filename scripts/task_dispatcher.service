@@ -24,6 +24,11 @@ Environment="CYCLONEDDS_URI=file:///home/cat/git/xtd2_ws/XTDrone2_ego_planner/rk
 # 创建日志目录
 ExecStartPre=/bin/mkdir -p /home/cat/uav_service/logs
 
+# 启动前将雷达置为待机(standby)，避免任务派发器空闲时雷达持续扫描/发点云。
+# 前缀 '-' 表示失败不阻塞服务启动：ego_planner/build_map 场景下驱动已占用雷达时，
+# radar_workmode.py 会检测到 livox_ros_driver2_node 并拒绝执行(返回 3)，保持当前工作模式。
+ExecStartPre=-/usr/bin/timeout -k 5 20 /usr/bin/python3 /home/cat/git/xtd2_ws/XTDrone2_ego_planner/rkdrone_third_party_pkgs/lio/radar_workmode.py standby
+
 # MPP 库(ffmpeg rkmpp 硬解内部)会通过 syslog 持续刷 H265D_PARSER 等报错, 与业务无关.
 # 屏蔽本 unit 的 /dev/log, 使其 syslog 消息不再进入 journal; 本服务日志走 stdout, 不受影响.
 # mpp_syslog_perror=0 同时关掉 MPP 向 stderr 的重复输出(否则会写进 ffmpeg 日志文件).
