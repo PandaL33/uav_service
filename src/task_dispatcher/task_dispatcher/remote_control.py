@@ -43,7 +43,9 @@ class RemoteControl:
         self.mqtt_response_topic = response_topic
         self.ros_topic_subscriber: Ros2TopicSubscriber = ros_topic_subscriber
         self.uav_mission_manager = UavMissionManager(node, ros_topic_subscriber)
-        self.uav_command_sender = UavCommandSender(node, topic_name='/uav_command')
+        self.uav_command_sender = getattr(self.node, 'uav_command_sender', None)
+        if self.uav_command_sender is None:
+            self.uav_command_sender = UavCommandSender(node, topic_name='/uav_command')
         # 机舱控制：复用 mission_manager 的实例，避免同一节点重复创建几十个 DDS 实体
         self.dock_control_client = self.uav_mission_manager.dock_control_client
         

@@ -5,6 +5,8 @@ After=network.target
 [Service]
 Type=simple
 User=cat
+# 绑定 CPU 0~2
+CPUAffinity=0 1 2
 WorkingDirectory=/home/cat/git/xtd2_ws
 
 Environment="ROS_DOMAIN_ID=0"

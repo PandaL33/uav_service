@@ -66,7 +66,8 @@ sed -e "s#/home/cat/git/xtd2_ws#${WS_DIR}#g" \
     "$SRC_DIR/systemd/robot_app_service.service" \
     | sudo tee /etc/systemd/system/robot_app_service.service >/dev/null
 sudo systemctl daemon-reload
-sudo systemctl enable robot_app_service.service
+# 默认不开机自启，避免随系统自动拉起；需要时手动 systemctl start
+sudo systemctl disable robot_app_service.service 2>/dev/null || true
 
 # 必须重启：colcon build 只更新 install/，不重启时旧进程仍运行旧代码，
 # 会出现 App 已升级但机载仍返回「未知指令类型: CLOUDS」等问题

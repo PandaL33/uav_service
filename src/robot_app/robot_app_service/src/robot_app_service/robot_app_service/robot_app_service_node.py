@@ -50,6 +50,7 @@ from pathlib import Path
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.qos_event import PublisherEventCallbacks, SubscriptionEventCallbacks
 from std_msgs.msg import String
 
 from robot_app_interfaces.srv import RobotCommand
@@ -74,10 +75,34 @@ from .systemd_utils import is_active, systemctl
 from .task_event import TaskEvent, TaskEventPublisher
 
 
+def disable_default_qos_event_callbacks(node):
+    """去掉 rclpy 给每个发布/订阅默认注册的 QoS 事件处理器。
+
+    这些处理器只用于打印“对端 QoS 不兼容”告警，却会让 executor 每轮都多遍历
+    一批 QoSEventHandler waitable；调用方显式传入 event_callbacks 时保持原样。
+    """
+    def wrap(method_name, factory):
+        original = getattr(node, method_name)
+
+        def wrapper(*args, **kwargs):
+            if kwargs.get('event_callbacks') is None:
+                kwargs['event_callbacks'] = factory()
+            return original(*args, **kwargs)
+
+        setattr(node, method_name, wrapper)
+
+    wrap('create_subscription',
+         lambda: SubscriptionEventCallbacks(use_default_callbacks=False))
+    wrap('create_publisher',
+         lambda: PublisherEventCallbacks(use_default_callbacks=False))
+
+
 class RobotAppServiceNode(Node):
 
     def __init__(self):
         super().__init__('robot_app_service')
+        # 必须在任何发布/订阅创建之前关闭默认 QoS 事件回调
+        disable_default_qos_event_callbacks(self)
 
         # ---------------- 模块组装 ----------------
         self.telemetry = Px4Telemetry(self)

@@ -6,6 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=cat
+# 绑定 CPU 0~3
+CPUAffinity=0 1 2 3
 # 统一在主工作区 ~/git/xtd2_ws 构建与 source（与其他服务一致）
 WorkingDirectory=/home/cat/git/xtd2_ws
 # 必须与采集链路（build_map_drone / fast_lio / grid_map）使用相同的 DDS 环境，

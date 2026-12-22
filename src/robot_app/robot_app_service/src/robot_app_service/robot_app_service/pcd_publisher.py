@@ -46,8 +46,8 @@ class PcdPublisher:
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         self.pcl_pose_pub = node.create_publisher(String, TOPIC_PCL_POSE, qos)
-        self.node.create_subscription(
-            PoseWithCovarianceStamped, '/pcl_pose', self._pcl_pose_cb, qos)
+        # /pcl_pose 由 Px4Telemetry 统一订阅，这里只注册转发回调，避免同节点重复订阅
+        self.node.telemetry.add_pcl_pose_listener(self._pcl_pose_cb)
 
         # TRANSIENT_LOCAL depth=4：仅保留最近一次发布的 3~4 块。
         # depth 过大时 DDS 缓存会累积全部历史发布（128 条 ≈ 数十 MB），

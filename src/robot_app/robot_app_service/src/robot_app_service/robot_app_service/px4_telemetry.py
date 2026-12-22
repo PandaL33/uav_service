@@ -18,10 +18,10 @@ import threading
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from px4_msgs.msg import BatteryStatus
 from px4_msgs.msg import FailsafeFlags
-from px4_msgs.msg import VehicleAttitude
 from px4_msgs.msg import VehicleGlobalPosition
 from px4_msgs.msg import VehicleLocalPosition
 from px4_msgs.msg import VehicleStatus
+from rclpy.qos_event import PublisherEventCallbacks
 from std_msgs.msg import String as StringMsg
 
 logger = logging.getLogger('robot_app_service.px4_telemetry')
@@ -41,12 +41,13 @@ class Px4Telemetry:
         self._arming_state = None
         self._takeoff_time = 0
         self._vehicle_status = None
-        self._attitude_yaw = 0.0
+        self._local_yaw = 0.0
 
         # 位置：/pcl_pose 优先，PX4 本地位置兜底
         self._position = {'x': 0.0, 'y': 0.0, 'z': 0.0, 'd': 0.0}
         self._pcl_pose_seen = False
         self._local_pos = None
+        self._pcl_pose_listeners = []
 
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
         px4_qos = QoSProfile(
@@ -67,15 +68,14 @@ class Px4Telemetry:
             VehicleLocalPosition, '/fmu/out/vehicle_local_position',
             self._local_pos_cb, px4_qos)
         self.node.create_subscription(
-            VehicleAttitude, '/fmu/out/vehicle_attitude', self._attitude_cb, px4_qos)
-        self.node.create_subscription(
             PoseWithCovarianceStamped, '/pcl_pose', self._pcl_pose_cb, pcl_qos)
 
         # App 遥测转发：聚合 JSON @10Hz（App 不直连 PX4 消息，与飞控版本解耦）
         # 独立节点 + 独立执行器线程：点云等大流量 DDS 传输阻塞主执行器时，遥测发布不受影响
         self._pub_node = rclpy.create_node('robot_app_telemetry_pub')
         self._telemetry_pub = self._pub_node.create_publisher(
-            StringMsg, '/robot_app/telemetry', 10)
+            StringMsg, '/robot_app/telemetry', 10,
+            event_callbacks=PublisherEventCallbacks(use_default_callbacks=False))
         self._battery = None
         self._global_pos = None
         self._failsafe_flags = None
@@ -105,14 +105,16 @@ class Px4Telemetry:
     def _local_pos_cb(self, msg: VehicleLocalPosition):
         with self._lock:
             self._local_pos = msg
+            try:
+                heading = float(msg.heading)
+                if math.isfinite(heading):
+                    self._local_yaw = heading
+            except (TypeError, ValueError):
+                pass
 
-    def _attitude_cb(self, msg: VehicleAttitude):
-        # q = (w, x, y, z)
-        q = msg.q
-        with self._lock:
-            self._attitude_yaw = math.atan2(
-                2.0 * (q[0] * q[3] + q[1] * q[2]),
-                1.0 - 2.0 * (q[2] * q[2] + q[3] * q[3]))
+    def add_pcl_pose_listener(self, callback):
+        """注册 /pcl_pose 附加监听（数据只订阅一次，供多个模块复用）。"""
+        self._pcl_pose_listeners.append(callback)
 
     def _pcl_pose_cb(self, msg: PoseWithCovarianceStamped):
         pose = msg.pose.pose
@@ -125,6 +127,12 @@ class Px4Telemetry:
             self._position['y'] = float(pose.position.y)
             self._position['z'] = float(pose.position.z)
             self._position['d'] = float(yaw)
+            listeners = list(self._pcl_pose_listeners)
+        for callback in listeners:
+            try:
+                callback(msg)
+            except Exception as e:
+                logger.warning(f'/pcl_pose 监听回调失败: {e}')
 
     def _battery_cb(self, msg: BatteryStatus):
         with self._lock:
@@ -148,7 +156,7 @@ class Px4Telemetry:
             ff = self._failsafe_flags
             pcl_seen = self._pcl_pose_seen
             pos = dict(self._position)
-            yaw_att = self._attitude_yaw
+            yaw_local = self._local_yaw
 
         def num(v):
             try:
@@ -171,7 +179,7 @@ class Px4Telemetry:
             'z': num(lp.z) if lp is not None else 0.0,
             'vx': num(lp.vx) if lp is not None else 0.0,
             'vy': num(lp.vy) if lp is not None else 0.0,
-            'hdg': num(pos['d']) if pcl_seen else num(yaw_att),
+            'hdg': num(pos['d']) if pcl_seen else num(yaw_local),
             'bat': num(bat.remaining) if bat is not None else -1.0,
             'chg': bool(bat is not None and cur > 0.0),
         }
@@ -228,6 +236,6 @@ class Px4Telemetry:
                     'x': float(self._local_pos.x),
                     'y': float(self._local_pos.y),
                     'z': float(self._local_pos.z),
-                    'd': float(self._attitude_yaw),
+                    'd': float(self._local_yaw),
                 }
             return dict(self._position)

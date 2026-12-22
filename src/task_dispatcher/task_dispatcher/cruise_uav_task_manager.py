@@ -154,13 +154,20 @@ class CruiseUavTaskManager:
             'high': 0.8
         }
 
-        # 失效降级互通：发布 /mission_event（String+JSON，复用方案 §14）
-        self.mission_event_pub = self.node.create_publisher(String, "/mission_event", 10)
+        # 失效降级互通：复用节点共享的 /mission_event 发布端与统一订阅
+        self.mission_event_pub = getattr(self.node, 'mission_event_pub', None)
+        if self.mission_event_pub is None:
+            self.mission_event_pub = self.node.create_publisher(String, "/mission_event", 10)
 
         # 失效降级互通：订阅 /mission_event，接收 ego planner 侧的 OBSTACLE 上报，
         # 与 perform_action 返回值（STALLED）共同计入不可达判定（时间窗去重防双计）。
-        self.mission_event_sub = self.node.create_subscription(
-            String, "/mission_event", self._mission_event_callback, 10)
+        self.mission_event_sub = None
+        register = getattr(self.node, 'register_mission_event_callback', None)
+        if callable(register):
+            register(self._mission_event_callback)
+        else:
+            self.mission_event_sub = self.node.create_subscription(
+                String, "/mission_event", self._mission_event_callback, 10)
         # 与 PerformActionManager 共享同一 safety 快照，避免等待循环与编排
         # 对同一拍状态得出不同结论。
         self.safety_gate = self.perform_action_manager.safety_gate

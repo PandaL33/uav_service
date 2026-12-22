@@ -31,7 +31,9 @@ class UavActionManager:
         self.is_landed = False
         self.is_armed = False
         
-        self.goal_pose_pub_3d = self.node.create_publisher(PoseStamped, "/goal_pose_3d", 10)
+        self.goal_pose_pub_3d = getattr(self.node, 'goal_pose_pub_3d', None)
+        if self.goal_pose_pub_3d is None:
+            self.goal_pose_pub_3d = self.node.create_publisher(PoseStamped, "/goal_pose_3d", 10)
         
         self.last_log_time = time.time() 
         self.log_interval = 5.0  # 设置间隔为 5 秒

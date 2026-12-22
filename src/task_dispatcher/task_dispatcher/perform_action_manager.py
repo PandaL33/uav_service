@@ -50,16 +50,22 @@ class PerformActionManager:
         self.node = node
         self.ptz_controller: Optional[PtzControl] = ptz_controller
         self.topic_subscriber: Optional[Ros2TopicSubscriber] = topic_subscriber
-        self.uav_command_sender = UavCommandSender(node, topic_name='/uav_command')
+        self.uav_command_sender = getattr(self.node, 'uav_command_sender', None)
+        if self.uav_command_sender is None:
+            self.uav_command_sender = UavCommandSender(node, topic_name='/uav_command')
 
         self._lock = threading.Lock()
         self.stop_action = False
 
         self.goal_pose_pub = self.node.create_publisher(PoseStamped, "/goal_pose", 10)
-        self.goal_pose_pub_3d = self.node.create_publisher(PoseStamped, "/goal_pose_3d", 10)
+        self.goal_pose_pub_3d = getattr(self.node, 'goal_pose_pub_3d', None)
+        if self.goal_pose_pub_3d is None:
+            self.goal_pose_pub_3d = self.node.create_publisher(PoseStamped, "/goal_pose_3d", 10)
 
         # 失效降级互通：发布 /mission_event（String+JSON，复用方案 §14 事件集与字段）
-        self.mission_event_pub = self.node.create_publisher(String, "/mission_event", 10)
+        self.mission_event_pub = getattr(self.node, 'mission_event_pub', None)
+        if self.mission_event_pub is None:
+            self.mission_event_pub = self.node.create_publisher(String, "/mission_event", 10)
 
         # ---- 逐航点实时调速 ----
         # 请求 /goal_vel_max，planner 收到后用 /goal_vel_max_ack 回确认；
@@ -101,8 +107,13 @@ class PerformActionManager:
         # OBSTACLE 单独记录：目标点本身落在膨胀区内，推进量再大也无法到达，
         # 不能像 PLAN_FAILED 那样被"已恢复推进"作废，只按观察窗判失败。
         self._planner_obstacle_t: Optional[float] = None
-        self._mission_event_sub = self.node.create_subscription(
-            String, "/mission_event", self._on_mission_event, 10)
+        self._mission_event_sub = None
+        register = getattr(self.node, 'register_mission_event_callback', None)
+        if callable(register):
+            register(self._on_mission_event)
+        else:
+            self._mission_event_sub = self.node.create_subscription(
+                String, "/mission_event", self._on_mission_event, 10)
 
         # ARMED 接管时冻结停滞/不可达判定；SHADOW 不改变任务行为。
         self.safety_gate = TaskSafetyGate()

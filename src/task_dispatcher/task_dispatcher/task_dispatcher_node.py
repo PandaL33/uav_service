@@ -10,7 +10,9 @@ import logging
 from threading import Thread
 import time
 # 导入String消息类型
+from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import String
+from uav_command_sender import UavCommandSender
 # 导入设备注册保活模块
 from task_dispatcher.registration import Registration
 # 导入机器人状态订阅处理类
@@ -113,6 +115,14 @@ class TaskDispatcherNode(Node):
         # 降低 executor 每轮 WaitSet 重建成本：必须在任何发布/订阅创建之前
         if DISABLE_QOS_EVENT_CALLBACKS:
             disable_default_qos_event_callbacks(self)
+
+        # 共享发布端/订阅端：各管理器复用，避免同一话题在进程内重复建多个端点
+        self.mission_event_pub = self.create_publisher(String, '/mission_event', 10)
+        self._mission_event_callbacks = []
+        self._mission_event_sub = self.create_subscription(
+            String, '/mission_event', self._dispatch_mission_event, 10)
+        self.uav_command_sender = UavCommandSender(self, topic_name='/uav_command')
+        self.goal_pose_pub_3d = self.create_publisher(PoseStamped, '/goal_pose_3d', 10)
 
         # 注意：这里曾有一个 Px4TimeSync 模块试图用 MAVLink SYSTEM_TIME 给飞控对时，
         # 实测无效 —— PX4 只认 GPS UTC 与板载 RTC，不接受 companion 下发的时间
@@ -276,7 +286,6 @@ class TaskDispatcherNode(Node):
         self.create_timer(1.0, self.check_mqtt_connection)
         self.create_timer(60, self.check_ros_service_availability)
         # 失效降级互通：1Hz 执行层心跳 → safety 的 TASK_LAYER_ALIVE（§16.3-C）
-        self.mission_event_pub = self.create_publisher(String, '/mission_event', 10)
         self.create_timer(1.0, self.publish_layer_heartbeat)
 
         # 每分钟一轮的 MQTT 活动统计（降噪：明细日志走 DEBUG，这里做汇总）
@@ -660,6 +669,17 @@ class TaskDispatcherNode(Node):
         except Exception as e:
             logger.error(f'发送ACK响应失败: {str(e)}')
     
+    def register_mission_event_callback(self, callback):
+        """/mission_event 统一订阅，各管理器注册自己的回调。"""
+        self._mission_event_callbacks.append(callback)
+
+    def _dispatch_mission_event(self, msg):
+        for callback in list(self._mission_event_callbacks):
+            try:
+                callback(msg)
+            except Exception as e:
+                logger.warning(f'/mission_event 回调执行失败: {e}')
+
     def publish_layer_heartbeat(self):
         """1Hz 执行层心跳（/mission_event，source=executor）。
 

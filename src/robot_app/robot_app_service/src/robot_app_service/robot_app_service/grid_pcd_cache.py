@@ -13,8 +13,7 @@
     {"t": "c", "i": 块序号, "p": [x,y,z, ...]}
 
 排障（CLOUD:GET 返回「暂无已采点云数据」时）：
-- 同时以 BEST_EFFORT 与 TRANSIENT_LOCAL 两种 QoS 订阅：后者兼容「只发一次」的
-  latched 发布端（如 grid_map 处理完只发一帧）；
+- 以 BEST_EFFORT 订阅（可匹配 RELIABLE / BEST_EFFORT 发布端）；
 - 点云类型由 config.GRID_PCD_SRC_TYPE 决定：同一节点内同一主题名只能存在一种
   消息类型，混用会让 rcl 直接报 incompatible type 并使节点启动失败；
 - diagnose() 汇总发布者数量、实际类型、已收消息数、最后错误、相似主题，
@@ -28,7 +27,7 @@ import struct
 import threading
 import time
 
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud, PointCloud2
 from std_msgs.msg import String
 
@@ -94,14 +93,6 @@ class GridPcdCache:
             # BEST_EFFORT 可同时匹配 RELIABLE/BEST_EFFORT 发布端
             node.create_subscription(PointCloud2, TOPIC_GRID_PCD_SRC,
                                      self._cloud_cb, sub_qos)
-            # 兜底：latched 发布端（TRANSIENT_LOCAL，只发一帧或启动前已发过）用同 QoS 接收历史帧
-            latched_qos = QoSProfile(
-                depth=1,
-                reliability=ReliabilityPolicy.RELIABLE,
-                durability=DurabilityPolicy.TRANSIENT_LOCAL,
-            )
-            node.create_subscription(PointCloud2, TOPIC_GRID_PCD_SRC,
-                                     self._cloud_cb, latched_qos)
             node.get_logger().info(
                 f'已采点云订阅 {TOPIC_GRID_PCD_SRC}（sensor_msgs/PointCloud2）')
 
