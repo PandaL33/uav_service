@@ -46,7 +46,8 @@ from task_dispatcher.device_control import DeviceControl
 from task_dispatcher.command_deliver import CommandDeliver
 # uav设备故障信息检查类
 from task_dispatcher.preflight_check_node import PreFlightCheckNode
-# PX4 时间同步
+# PX4 时间同步（GPS 授时校准本机时钟）
+from task_dispatcher.gps_time_sync import GpsTimeSync
 
 # 配置日志
 logging.basicConfig(
@@ -313,6 +314,13 @@ class TaskDispatcherNode(Node):
             topic_subscriber=self.ros_topic_subscriber,
         )
         #self.create_timer(300, self.check_uav_fault)
+
+        # 无任务且未解锁时，每分钟订阅一次 PX4 GPS，用 GPS 时间校准本机时钟
+        self.gps_time_sync = GpsTimeSync(
+            node=self,
+            topic_subscriber=self.ros_topic_subscriber,
+            task_manager=self.cruise_uav_task_manager,
+        )
 
         logger.info('任务派发节点已启动')
     
@@ -764,6 +772,10 @@ class TaskDispatcherNode(Node):
         if hasattr(self, 'initial_pose_manager'):
             self.initial_pose_manager.shutdown()
             self.initial_pose_manager = None
+
+        if hasattr(self, 'gps_time_sync'):
+            self.gps_time_sync.shutdown()
+            self.gps_time_sync = None
 
         logger.info('任务派发节点已关闭')
 
