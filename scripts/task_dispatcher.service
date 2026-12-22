@@ -5,7 +5,7 @@ After=network.target
 [Service]
 Type=simple
 User=cat
-WorkingDirectory=/home/cat/uav_service
+WorkingDirectory=/home/cat/git/xtd2_ws
 
 Environment="ROS_DOMAIN_ID=0"
 # 必须为 0：置 1 只限制 ROS(Fast DDS) 侧，而 MicroXRCEAgent 是独立的 CycloneDDS 参与者、
@@ -36,7 +36,7 @@ InaccessiblePaths=-/dev/log
 Environment="mpp_syslog_perror=0"
 
 # 启动 ROS2 节点，日志同时输出到 journal 和文件
-ExecStart=/bin/bash -lc "source /opt/ros/humble/setup.bash && source install/setup.bash && ros2 launch task_dispatcher task_dispatcher.launch.py | tee -a /home/cat/uav_service/logs/task_dispatcher.log"
+ExecStart=/bin/bash -lc "source /opt/ros/humble/setup.bash && source /home/cat/git/xtd2_ws/install/setup.bash && ros2 launch task_dispatcher task_dispatcher.launch.py | tee -a /home/cat/uav_service/logs/task_dispatcher.log"
 
 Restart=always
 RestartSec=5

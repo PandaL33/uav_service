@@ -6,20 +6,22 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=cat
+# 统一在主工作区 ~/git/xtd2_ws 构建与 source（与其他服务一致）
+WorkingDirectory=/home/cat/git/xtd2_ws
 # 必须与采集链路（build_map_drone / fast_lio / grid_map）使用相同的 DDS 环境，
 # 否则 App 侧「已采点云」会提示「未发现该主题的发布者」。
-# 若采集链路的 shell 里 `echo $RMW_IMPLEMENTATION` 有值（如 rmw_cyclonedds_cpp），
-# 在此同步打开对应 Environment，并确保已安装该 RMW 实现。
 Environment="ROS_DOMAIN_ID=0"
-# Environment="RMW_IMPLEMENTATION=rmw_cyclonedds_cpp"
+Environment="ROS_LOCALHOST_ONLY=0"
+Environment="RMW_IMPLEMENTATION=rmw_cyclonedds_cpp"
+Environment="CYCLONEDDS_URI=file:///home/cat/git/xtd2_ws/XTDrone2_ego_planner/rkdrone_launch/config/cyclonedds.xml"
 # 停止时给 launch 进程树留出优雅退出时间，超时后 SIGKILL 整组，避免残留 rosbridge 占住 9090
 TimeoutStopSec=15
 # 启动前释放 9090：上一次运行残留的 rosbridge_websocket 会让本实例无限重试
 # "[Errno 98] Address already in use"，服务看似 running 但 App 连不上。
 # fuser 只按 IPv4 端口匹配，IPv6 监听可能漏杀，故追加 pkill 按进程名兜底
 ExecStartPre=-/bin/bash -c "fuser -k 9090/tcp 2>/dev/null; sudo -n fuser -k 9090/tcp 2>/dev/null; sudo -n pkill -f rosbridge_websocket 2>/dev/null; pkill -f rosbridge_websocket 2>/dev/null; sleep 1; true"
-# 工作区默认部署在 ~/robot_app_service（见 scripts/deploy_rk3588.sh），路径变化时同步修改
-ExecStart=/bin/bash -c "source /opt/ros/humble/setup.bash && source /home/cat/robot_app_service/install/setup.bash && ros2 launch robot_app_service robot_app_service.launch.py"
+# ~/robot_app_service 只是指向仓库源码的软链接（见 scripts/deploy_rk3588.sh），构建产物统一在主工作区
+ExecStart=/bin/bash -c "source /opt/ros/humble/setup.bash && source /home/cat/git/xtd2_ws/install/setup.bash && ros2 launch robot_app_service robot_app_service.launch.py"
 Restart=always
 RestartSec=5
 
