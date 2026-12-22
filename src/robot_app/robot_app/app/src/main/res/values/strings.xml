@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RKUav</string>
+    <string name="device_name">巡检无人机 U-01</string>
+    <string name="online">● 在线</string>
+    <string name="offline">链路中断</string>
+    <string name="reconnecting">◌ 重连中</string>
+    <string name="estop">⏹ 急停</string>
+    <string name="clear">清屏</string>
+    <string name="tasks">☰ 任务管理</string>
+    <string name="media">▣ 采集数据</string>
+    <string name="maps">🗺 地图管理</string>
+    <string name="maps_title">地图管理</string>
+    <string name="view_cam">📷 画面</string>
+    <string name="view_map">🗺 地图</string>
+    <string name="manual">手动</string>
+    <string name="auto">自动</string>
+    <string name="telemetry">遥测数据</string>
+    <string name="collapse">↖收起</string>
+    <string name="altitude">高度</string>
+    <string name="distance">距离</string>
+    <string name="speed">速度</string>
+    <string name="heading">航向</string>
+    <string name="flight_control">飞行控制</string>
+    <string name="takeoff">一键起飞</string>
+    <string name="land">一键降落</string>
+    <string name="rtl">返航</string>
+    <string name="hover">悬停</string>
+    <string name="nav">指点飞行</string>
+    <string name="nav_wp">已标注航点</string>
+    <string name="nav_tmp">临时打点</string>
+    <string name="go">前往</string>
+    <string name="service_control">服务控制</string>
+    <string name="service_collect">采集服务</string>
+    <string name="service_video">图传服务</string>
+    <string name="service_locate">定位服务</string>
+    <string name="service_running">运行中</string>
+    <string name="service_stopped">已停止</string>
+    <string name="task_list">任务列表</string>
+    <string name="task_filter_all">全部</string>
+    <string name="task_detail">任务详情</string>
+    <string name="media_title">采集数据管理</string>
+</resources>

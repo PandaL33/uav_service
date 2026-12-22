@@ -1,0 +1,470 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/page_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="66dp"
+            android:background="#FFFFFF"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="21dp"
+            android:paddingEnd="21dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/task_list"
+                android:textColor="#101828"
+                android:textSize="22.5sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1.5dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/btn_quick_task"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:background="@drawable/bg_btn_primary"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="+ 现场建任务"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:background="@color/card_stroke" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="60dp"
+            android:background="#FAFBFC"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="21dp"
+            android:paddingEnd="21dp">
+
+            <TextView
+                android:id="@+id/filter_all"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:background="@drawable/bg_btn_primary"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="全部 5"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/filter_pending"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="9dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="待执行 1"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/filter_running"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="9dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="执行中 1"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/filter_done"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="9dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="已完成 2"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/filter_error"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="9dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="异常 1"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:background="@color/card_stroke" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:orientation="horizontal">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/task_list"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.25"
+                android:background="#FFFFFF"
+                android:clipToPadding="false" />
+
+            <View
+                android:layout_width="1.5dp"
+                android:layout_height="match_parent"
+                android:background="@color/card_stroke" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.25">
+
+                <ScrollView
+                    android:id="@+id/task_detail_scroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:fillViewport="true">
+
+                    <LinearLayout
+                        android:id="@+id/task_card"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_card_white"
+                        android:orientation="vertical"
+                        android:padding="21dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/detail_task_name"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="—"
+                                android:textColor="#101828"
+                                android:textSize="22.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/detail_task_status"
+                                android:layout_width="wrap_content"
+                                android:layout_height="33dp"
+                                android:layout_marginStart="12dp"
+                                android:background="@drawable/bg_badge_gray"
+                                android:gravity="center"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:text="待执行"
+                                android:textColor="#475467"
+                                android:textSize="16.5sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/detail_task_info"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="15dp"
+                            android:lineSpacingExtra="7.5dp"
+                            android:text="—"
+                            android:textColor="#475467"
+                            android:textSize="19.5sp" />
+
+                        <TextView
+                            android:id="@+id/detail_task_points"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="15dp"
+                            android:lineSpacingExtra="4.5dp"
+                            android:text=""
+                            android:textColor="#667085"
+                            android:textSize="18sp"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="21dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/btn_task_start"
+                                android:layout_width="0dp"
+                                android:layout_height="60dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_primary"
+                                android:gravity="center"
+                                android:text="开始执行"
+                                android:textColor="#FFFFFF"
+                                android:textSize="19.5sp" />
+
+                            <TextView
+                                android:id="@+id/btn_task_stop"
+                                android:layout_width="0dp"
+                                android:layout_height="60dp"
+                                android:layout_marginStart="12dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_danger"
+                                android:gravity="center"
+                                android:text="终止"
+                                android:textColor="#FFFFFF"
+                                android:textSize="19.5sp"
+                                android:visibility="gone" />
+
+                            <TextView
+                                android:id="@+id/btn_task_detail"
+                                android:layout_width="0dp"
+                                android:layout_height="60dp"
+                                android:layout_marginStart="12dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_white"
+                                android:gravity="center"
+                                android:text="查看详情"
+                                android:textColor="#344054"
+                                android:textSize="19.5sp" />
+
+                            <TextView
+                                android:id="@+id/btn_task_delete"
+                                android:layout_width="0dp"
+                                android:layout_height="60dp"
+                                android:layout_marginStart="12dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_danger"
+                                android:gravity="center"
+                                android:text="删除"
+                                android:textColor="#FFFFFF"
+                                android:textSize="19.5sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/detail_task_hint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:text="请先连接设备后再执行任务"
+                            android:textColor="#B42318"
+                            android:textSize="18sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
+                </ScrollView>
+
+                <TextView
+                    android:id="@+id/task_empty"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:text="请选择左侧任务"
+                    android:textColor="#98A2B3"
+                    android:textSize="21sp" />
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 任务执行详情（覆盖任务页内容区） -->
+    <LinearLayout
+        android:id="@+id/exec_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="66dp"
+            android:background="#FAFBFC"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="21dp"
+            android:paddingEnd="21dp">
+
+            <TextView
+                android:id="@+id/btn_exec_tab_map"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:background="@drawable/bg_btn_primary"
+                android:gravity="center"
+                android:paddingStart="21dp"
+                android:paddingEnd="21dp"
+                android:text="作业地图"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/btn_exec_tab_live"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="9dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="21dp"
+                android:paddingEnd="21dp"
+                android:text="实时画面"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/btn_exec_tab_cloud"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="9dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="21dp"
+                android:paddingEnd="21dp"
+                android:text="已采点云"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+
+
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:background="@color/card_stroke" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <com.robotapp.uav.ui.PointCloudMapView
+                android:id="@+id/exec_map"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <FrameLayout
+                android:id="@+id/exec_live_container"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone">
+
+                <com.robotapp.uav.ui.VideoPlaceholderView
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <androidx.media3.ui.PlayerView
+                    android:id="@+id/exec_player_view"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:visibility="gone"
+                    xmlns:app="http://schemas.android.com/apk/res-auto"
+                    app:use_controller="false" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/exec_cloud_container"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="#0B1220"
+                android:visibility="gone">
+
+                <com.robotapp.uav.ui.PointCloudView
+                    android:id="@+id/exec_cloud"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <TextView
+                    android:id="@+id/btn_exec_cloud_refresh"
+                    android:layout_width="wrap_content"
+                    android:layout_height="45dp"
+                    android:layout_gravity="top|end"
+                    android:layout_margin="21dp"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:paddingStart="21dp"
+                    android:paddingEnd="21dp"
+                    android:text="刷新"
+                    android:textColor="#475467"
+                    android:textSize="18sp" />
+
+                <TextView
+                    android:id="@+id/tv_exec_cloud_info"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|start"
+                    android:layout_margin="21dp"
+                    android:background="@drawable/bg_osd"
+                    android:maxWidth="640dp"
+                    android:paddingStart="15dp"
+                    android:paddingTop="9dp"
+                    android:paddingEnd="15dp"
+                    android:paddingBottom="9dp"
+                    android:text="—"
+                    android:textColor="#D0E3FF"
+                    android:textSize="18sp" />
+            </FrameLayout>
+
+            <ScrollView
+                android:id="@+id/exec_log_container"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="#FFFFFF"
+                android:padding="21dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tv_exec_log"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:lineSpacingExtra="9dp"
+                    android:text="—"
+                    android:textColor="#475467"
+                    android:textSize="19.5sp" />
+            </ScrollView>
+        </FrameLayout>
+
+    </LinearLayout>
+
+    <!-- 现场建任务（覆盖任务页内容区，弹出方式与任务执行详情一致） -->
+    <FrameLayout
+        android:id="@+id/quick_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:visibility="gone">
+
+        <include
+            android:id="@+id/quick_content"
+            layout="@layout/dialog_quick_task"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </FrameLayout>
+</FrameLayout>

@@ -1,0 +1,424 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="66dp"
+        android:background="#FFFFFF"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="21dp"
+        android:paddingEnd="21dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/maps_title"
+            android:textColor="#101828"
+            android:textSize="22.5sp"
+            android:textStyle="bold" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1.5dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/tv_maps_summary"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="共 0 张"
+            android:textColor="#667085"
+            android:textSize="18sp" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1.5dp"
+        android:background="@color/card_stroke" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal">
+
+        <!-- 第一栏：地图名称输入 + 开始建图 -->
+        <LinearLayout
+            android:layout_width="285dp"
+            android:layout_height="match_parent"
+            android:background="#FFFFFF"
+            android:orientation="vertical"
+            android:padding="15dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="新增地图"
+                android:textColor="#101828"
+                android:textSize="19.5sp"
+                android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/et_map_name"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_white"
+                android:hint="输入地图名称"
+                android:inputType="text"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:singleLine="true"
+                android:textColor="#101828"
+                android:textColorHint="#98A2B3"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/btn_map_build"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_primary"
+                android:gravity="center"
+                android:text="开始建图"
+                android:textColor="#FFFFFF"
+                android:textSize="19.5sp" />
+
+            <TextView
+                android:id="@+id/btn_map_live"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:text="实时点云"
+                android:textColor="#344054"
+                android:textSize="19.5sp" />
+
+            <TextView
+                android:id="@+id/btn_map_refresh"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:text="↻ 刷新列表"
+                android:textColor="#344054"
+                android:textSize="19.5sp" />
+
+            <TextView
+                android:id="@+id/tv_map_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:lineSpacingExtra="6dp"
+                android:text="空闲，可发起新建图任务"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+
+            <View
+                android:layout_width="1.5dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="1.5dp"
+            android:layout_height="match_parent"
+            android:background="@color/card_stroke" />
+
+        <!-- 第二栏：地图列表（名称/创建时间/大小） -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="#FFFFFF"
+            android:orientation="vertical">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/map_list"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="#FFFFFF"
+                android:clipToPadding="false"
+                android:padding="15dp"
+                android:scrollbars="vertical"
+                android:fadeScrollbars="false"
+                android:scrollbarThumbVertical="@color/card_stroke" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="1.5dp"
+            android:layout_height="match_parent"
+            android:background="@color/card_stroke" />
+
+        <!-- 第三栏：地图详情（栅格地图 + 原点信息） -->
+        <LinearLayout
+            android:layout_width="375dp"
+            android:layout_height="match_parent"
+            android:background="#FAFBFC"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="地图详情"
+                android:textColor="#101828"
+                android:textSize="19.5sp"
+                android:textStyle="bold" />
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="12dp"
+                android:layout_weight="1"
+                android:background="#0B1220">
+
+                <ImageView
+                    android:id="@+id/iv_map_img"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@string/maps_title"
+                    android:scaleType="fitCenter" />
+
+                <TextView
+                    android:id="@+id/tv_map_img_state"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:text="选中地图后加载栅格图"
+                    android:textColor="#D0E3FF"
+                    android:textSize="18sp" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tv_map_detail"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:lineSpacingExtra="6dp"
+                android:text="选中地图后在此查看原点信息"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btn_map_default"
+                    android:layout_width="0dp"
+                    android:layout_height="60dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:text="设为默认"
+                    android:textColor="#344054"
+                    android:textSize="19.5sp" />
+
+                <TextView
+                    android:id="@+id/btn_map_detail"
+                    android:layout_width="0dp"
+                    android:layout_height="60dp"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_primary"
+                    android:gravity="center"
+                    android:text="详情"
+                    android:textColor="#FFFFFF"
+                    android:textSize="19.5sp" />
+
+                <TextView
+                    android:id="@+id/btn_map_delete"
+                    android:layout_width="0dp"
+                    android:layout_height="60dp"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:text="删除"
+                    android:textColor="#D92D20"
+                    android:textSize="19.5sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+    </LinearLayout>
+
+    <!-- 实时点云（覆盖地图管理页内容区，与任务执行详情「已采点云」一致） -->
+    <LinearLayout
+        android:id="@+id/map_live_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="66dp"
+            android:background="#FAFBFC"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="21dp"
+            android:paddingEnd="21dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="实时点云"
+                android:textColor="#101828"
+                android:textSize="22.5sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1.5dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/tv_mlive_info"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_osd"
+                android:paddingStart="15dp"
+                android:paddingTop="9dp"
+                android:paddingEnd="15dp"
+                android:paddingBottom="9dp"
+                android:text="拉取中…"
+                android:textColor="#D0E3FF"
+                android:textSize="18sp" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:background="@color/card_stroke" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="#0B1220"
+            android:clickable="true">
+
+            <com.robotapp.uav.ui.PointCloudView
+                android:id="@+id/mlive_cloud"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/btn_mlive_refresh"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_gravity="top|end"
+                android:layout_margin="21dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="21dp"
+                android:paddingEnd="21dp"
+                android:text="刷新"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- 栅格图放大查看（覆盖整页，点击任意处关闭） -->
+    <FrameLayout
+        android:id="@+id/map_img_viewer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#0B1220"
+        android:clickable="true"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/iv_map_viewer"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/maps_title"
+            android:scaleType="fitCenter" />
+    </FrameLayout>
+
+    <!-- 地图点云详情（覆盖地图管理页内容区，与采集数据「查看详情」一致） -->
+    <LinearLayout
+        android:id="@+id/map_cloud_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="66dp"
+            android:background="#FAFBFC"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="21dp"
+            android:paddingEnd="21dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="地图详情"
+                android:textColor="#101828"
+                android:textSize="22.5sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1.5dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/tv_mcd_progress"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_osd"
+                android:paddingStart="15dp"
+                android:paddingTop="9dp"
+                android:paddingEnd="15dp"
+                android:paddingBottom="9dp"
+                android:text="等待机载下发…"
+                android:textColor="#D0E3FF"
+                android:textSize="18sp" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:background="@color/card_stroke" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="#0B1220">
+
+            <com.robotapp.uav.ui.PointCloudView
+                android:id="@+id/mcd_cloud"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <ProgressBar
+                android:id="@+id/pb_mcd"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:visibility="gone" />
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>

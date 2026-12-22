@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>robot_app_service</name>
+  <version>0.1.0</version>
+  <description>RK3588 机载任务服务：为遥控器 App 提供建图/巡航/返航/悬停/降落能力（替代 uav_service task_dispatcher 与 robot_app_bridge）</description>
+  <maintainer email="dev@robot.app">robot_app</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>px4_msgs</exec_depend>
+  <exec_depend>robot_app_interfaces</exec_depend>
+  <!-- rosbridge_suite：为遥控器 App 提供 WebSocket JSON 接入（rosbridge_server，默认端口 9090） -->
+  <exec_depend>rosbridge_server</exec_depend>
+  <!-- 可选：安装后即可支持 ALGO:* 调用 -->
+  <exec_depend>multi_algo_interfaces</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

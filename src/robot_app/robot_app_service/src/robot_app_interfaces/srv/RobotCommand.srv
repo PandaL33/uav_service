@@ -1,0 +1,17 @@
+# 遥控器 App -> 机载 robot_app_service 的统一控制指令
+# 指令以冒号分隔，首段为动作类型：
+#   UAV:TAKEOFF / UAV:TAKEOFF:30 / UAV:GOTO:x,y,z / UAV:GPIO:1
+#   SERVICE:<systemd-unit>:start|stop|restart|status
+#   ALGO:<algo_name>:start|stop
+#   MISSION:pause|resume|stop
+#   FLIGHT:rtl|hover|land|continue
+#   TASK:EXEC:<json> / TASK:STOP
+#   MAP:START[:<名称>]|STOP|STATUS|LIST|IMG:<md5>|FILE:GET:<md5>|SET:DEFAULT:<md5>
+#   TASKS:SAVE:<json> / TASKS:LOAD
+#   POWER:on|off
+#   MODE:manual|auto
+#   ESTOP
+string command
+---
+bool success
+string message

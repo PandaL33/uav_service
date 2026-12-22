@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RobotApp" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/bg_dark</item>
+        <item name="android:colorAccent">@color/primary</item>
+        <item name="android:statusBarColor">#00000000</item>
+        <item name="android:navigationBarColor">#00000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowDisablePreview">true</item>
+        <!-- 960×540dp 基准（1dp=2px）下，系统对话框等组件默认 sp 字号需按设计尺寸设置 -->
+        <item name="android:textAppearanceSmall">@style/TextAppearance.RobotApp.Small</item>
+        <item name="android:textAppearanceMedium">@style/TextAppearance.RobotApp.Medium</item>
+        <item name="android:textAppearanceLarge">@style/TextAppearance.RobotApp.Large</item>
+        <item name="android:textAppearanceButton">@style/TextAppearance.RobotApp.Button</item>
+    </style>
+
+    <style name="TextAppearance.RobotApp.Small" parent="TextAppearance.AppCompat.Small">
+        <item name="android:textSize">18sp</item>
+    </style>
+
+    <style name="TextAppearance.RobotApp.Medium" parent="TextAppearance.AppCompat.Medium">
+        <item name="android:textSize">21sp</item>
+    </style>
+
+    <style name="TextAppearance.RobotApp.Large" parent="TextAppearance.AppCompat.Large">
+        <item name="android:textSize">27sp</item>
+    </style>
+
+    <style name="TextAppearance.RobotApp.Button" parent="TextAppearance.AppCompat.Button">
+        <item name="android:textSize">21sp</item>
+    </style>
+</resources>

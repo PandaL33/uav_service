@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_media_cell"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/media_type"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_thumb_point"
+        android:paddingStart="12dp"
+        android:paddingTop="3dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="3dp"
+        android:text="point_cloud"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:textColor="#FFFFFF"
+        android:textSize="16.5sp" />
+
+    <TextView
+        android:id="@+id/media_line1"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="9dp"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:text="2026-11-23 14:32"
+        android:textColor="#475467"
+        android:textSize="16.5sp" />
+
+    <TextView
+        android:id="@+id/media_line2"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:singleLine="true"
+        android:text="—"
+        android:textColor="#475467"
+        android:textSize="16.5sp" />
+
+    <TextView
+        android:id="@+id/media_error"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:singleLine="true"
+        android:text=""
+        android:textColor="#B42318"
+        android:textSize="16.5sp"
+        android:visibility="gone" />
+</LinearLayout>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="topbar_height">66dp</dimen>
+    <dimen name="panel_margin">21dp</dimen>
+    <dimen name="panel_left_width">345dp</dimen>
+    <dimen name="panel_right_width">375dp</dimen>
+    <dimen name="panel_radius">18dp</dimen>
+    <dimen name="joy_size">198dp</dimen>
+</resources>

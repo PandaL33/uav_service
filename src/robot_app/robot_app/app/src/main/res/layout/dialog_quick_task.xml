@@ -1,0 +1,421 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:background="#FFFFFF"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="21dp"
+        android:paddingEnd="21dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="现场建任务"
+            android:textColor="#101828"
+            android:textSize="21sp"
+            android:textStyle="bold" />
+
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1.5dp"
+        android:background="@color/card_stroke" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal">
+
+        <FrameLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1.15">
+
+            <com.robotapp.uav.ui.PointCloudMapView
+                android:id="@+id/qt_map"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|end"
+                android:layout_margin="12dp"
+                android:background="@drawable/bg_osd"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingTop="6dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="6dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="高度（米）"
+                    android:textColor="#D0E3FF"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/btn_qt_dec"
+                    android:layout_width="42dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="9dp"
+                    android:background="@drawable/bg_stepper"
+                    android:gravity="center"
+                    android:text="−"
+                    android:textColor="#FFFFFF"
+                    android:textSize="21sp" />
+
+                <EditText
+                    android:id="@+id/et_qt_height"
+                    android:layout_width="57dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_stepper"
+                    android:gravity="center"
+                    android:inputType="numberDecimal"
+                    android:singleLine="true"
+                    android:text="3"
+                    android:textColor="#FFFFFF"
+                    android:textSize="16.5sp" />
+
+                <TextView
+                    android:id="@+id/btn_qt_inc"
+                    android:layout_width="42dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_stepper"
+                    android:gravity="center"
+                    android:text="+"
+                    android:textColor="#FFFFFF"
+                    android:textSize="21sp" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <View
+            android:layout_width="1.5dp"
+            android:layout_height="match_parent"
+            android:background="@color/card_stroke" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="#FFFFFF"
+            android:orientation="vertical"
+            android:padding="15dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="航点明细"
+                    android:textColor="#101828"
+                    android:textSize="19.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tv_qt_count"
+                    android:layout_width="wrap_content"
+                    android:layout_height="33dp"
+                    android:layout_marginStart="9dp"
+                    android:background="@drawable/bg_badge_gray"
+                    android:gravity="center"
+                    android:minWidth="33dp"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
+                    android:text="0"
+                    android:textColor="#475467"
+                    android:textSize="16.5sp" />
+
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="1.5dp"
+                    android:layout_weight="1" />
+
+                <TextView
+                    android:id="@+id/btn_qt_clear"
+                    android:layout_width="wrap_content"
+                    android:layout_height="45dp"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:paddingStart="15dp"
+                    android:paddingEnd="15dp"
+                    android:text="清空"
+                    android:textColor="#344054"
+                    android:textSize="16.5sp" />
+            </LinearLayout>
+
+            <ScrollView
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="9dp"
+                android:layout_weight="1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/ll_qt_points"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:id="@+id/tv_qt_empty"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:lineSpacingExtra="6dp"
+                        android:paddingTop="75dp"
+                        android:text="还没有航点\n在左侧地图上点一下即可添加"
+                        android:textColor="#98A2B3"
+                        android:textSize="18sp" />
+                </LinearLayout>
+            </ScrollView>
+        </LinearLayout>
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1.5dp"
+        android:background="@color/card_stroke" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="84dp"
+        android:background="#FFFFFF"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="21dp"
+        android:paddingEnd="21dp">
+
+        <!-- 选中航点面板：坐标微调 X/Y/Z ±0.1m + 航向 W 滑动条（在航点明细中点选航点后显示） -->
+        <LinearLayout
+            android:id="@+id/ll_qt_panel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/ll_qt_coord"
+            android:layout_width="wrap_content"
+            android:layout_height="33dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="3dp"
+                android:text="X"
+                android:textColor="#667085"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/btn_qt_x_dec"
+                android:layout_width="33dp"
+                android:layout_height="33dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_stepper"
+                android:gravity="center"
+                android:text="−"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/tv_qt_x"
+                android:layout_width="46dp"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="—"
+                android:textColor="#101828"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/btn_qt_x_inc"
+                android:layout_width="33dp"
+                android:layout_height="33dp"
+                android:background="@drawable/bg_stepper"
+                android:gravity="center"
+                android:text="+"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="15dp"
+                android:text="Y"
+                android:textColor="#667085"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/btn_qt_y_dec"
+                android:layout_width="33dp"
+                android:layout_height="33dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_stepper"
+                android:gravity="center"
+                android:text="−"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/tv_qt_y"
+                android:layout_width="46dp"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="—"
+                android:textColor="#101828"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/btn_qt_y_inc"
+                android:layout_width="33dp"
+                android:layout_height="33dp"
+                android:background="@drawable/bg_stepper"
+                android:gravity="center"
+                android:text="+"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="15dp"
+                android:text="Z"
+                android:textColor="#667085"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/btn_qt_z_dec"
+                android:layout_width="33dp"
+                android:layout_height="33dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_stepper"
+                android:gravity="center"
+                android:text="−"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/tv_qt_z"
+                android:layout_width="46dp"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="—"
+                android:textColor="#101828"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/btn_qt_z_inc"
+                android:layout_width="33dp"
+                android:layout_height="33dp"
+                android:background="@drawable/bg_stepper"
+                android:gravity="center"
+                android:text="+"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+
+        </LinearLayout>
+
+        <!-- 航向 W 滑动条：-180~180，0.1° 精度，拖动即时刷新地图航点朝向 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="33dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="3dp"
+                android:text="W"
+                android:textColor="#667085"
+                android:textSize="16sp" />
+
+            <SeekBar
+                android:id="@+id/sb_qt_w"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:max="3600" />
+
+            <TextView
+                android:id="@+id/tv_qt_w"
+                android:layout_width="64dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:gravity="center"
+                android:text="—"
+                android:textColor="#101828"
+                android:textSize="16sp" />
+        </LinearLayout>
+        </LinearLayout>
+
+        <!-- 始终占位的弹性间隔：保证取消/仅保存/立即执行固定靠右 -->
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/btn_qt_cancel"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_btn_white"
+            android:gravity="center"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp"
+            android:text="取消"
+            android:textColor="#344054"
+            android:textSize="18sp" />
+
+        <TextView
+            android:id="@+id/btn_qt_save"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/bg_btn_white"
+            android:gravity="center"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp"
+            android:text="仅保存"
+            android:textColor="#344054"
+            android:textSize="18sp" />
+
+        <TextView
+            android:id="@+id/btn_qt_run"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/bg_btn_primary"
+            android:gravity="center"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp"
+            android:text="立即执行"
+            android:textColor="#FFFFFF"
+            android:textSize="18sp" />
+    </LinearLayout>
+</LinearLayout>
