@@ -448,47 +448,67 @@ class MapManager:
             with self.task_lock:
                 self.build_map_tasks[task_id] = task_info
             
-            # 启动异步构建任务
-            threading.Thread(target=self._async_build_map, args=(task_id,), daemon=True).start()
-            
-            logger.info(f'地图构建任务已启动: {task_id}')
-            
-            # 返回初始状态
-            self.send_ack_response(message_data, 200, '地图构建任务已启动', {'task_id': task_id})
+            # 启动异步构建任务（Ack 200 延后到建图服务启动且 PX4 预检通过后再回）
+            threading.Thread(
+                target=self._async_build_map, args=(task_id, message_data), daemon=True).start()
+            logger.info(f'地图构建请求已受理: {task_id}')
             
         except Exception as e:
             logger.error(f'构建地图请求处理失败: {str(e)}')
             self.send_ack_response(message_data, 500, f'处理请求失败: {str(e)}')
     
-    def _async_build_map(self, task_id: str):
+    def _wait_preflight_checks(self, timeout: float = 30.0, poll_interval: float = 0.5,
+                               log_interval: float = 5.0):
+        """等待 PX4 预飞行检查通过。
+
+        建图服务启动后，雷达 odom 才会喂给 PX4，本地位置/速度估计需要一段时间
+        才能恢复有效并让 pre_flight_checks_pass 变为 True，不能只做一次快照。
+        """
+        start_time = time.time()
+        deadline = start_time + max(1.0, float(timeout))
+        last_log_time = 0.0
+        detail = '未收到 vehicle_status'
+        logger.info(f'等待 PX4 预飞行检查通过（最长 {timeout}s）...')
+        while time.time() < deadline and rclpy.ok():
+            status = self.ros_topic_subscriber.get_vehicle_status()
+            if status is not None and status.pre_flight_checks_pass:
+                logger.info(f'PX4 预飞行检查已通过，耗时 {time.time() - start_time:.1f}s')
+                return True, ''
+            if status is not None and time.time() - last_log_time >= log_interval:
+                last_log_time = time.time()
+                detail = self.preflight_check_node.check_sensor_health().get('message', detail)
+                logger.info(f'预飞行检查仍未通过，继续等待: {detail}')
+            time.sleep(poll_interval)
+        if not rclpy.ok():
+            return False, '节点已退出'
+        logger.warning(f'PX4 预飞行检查在 {timeout}s 内未通过: {detail}')
+        return False, detail
+
+    def _async_build_map(self, task_id: str, message_data: Dict[str, Any]):
         """
         异步构建地图的内部方法
         
         Args:
             task_id: 任务ID
+            message_data: 平台原始请求（用于延后发送 Ack）
         """
+        ack_sent = False
         try:
             logger.info(f'异步构建地图开始: {task_id}')
             
-            if ENABLE_PREFLIGHT_CHECK:
-                # if self.node.get_uav_fault_inspection() == False:
-                #     return
-                
-                check_code, msg = self.preflight_check_node._start_check()
-                if check_code == 1:
-                    logger.warning(msg)
-                    return
-                    
             # 获取任务信息
             with self.task_lock:
                 task_info = self.build_map_tasks.get(task_id)
                 if not task_info:
                     logger.error(f'未找到任务信息: {task_id}')
+                    self.send_ack_response(message_data, 400, f'未找到任务信息: {task_id}')
                     self.report_build_map_progress(400, f'未找到任务信息: {task_id}')
                     return
 
             # 检查机器人类型
             if ROBOT_TYPE == 'ffr':
+                self.send_ack_response(message_data, 200, '地图构建任务已启动', {'task_id': task_id})
+                ack_sent = True
                 # FFR机器人，调用HTTP接口获取地图信息
                 try:
                     logger.info('FFR机器人类型，调用HTTP接口获取地图信息')
@@ -586,13 +606,40 @@ class MapManager:
 
                 self.task_id = task_id
 
+                # 先启动建图服务：雷达 odom 起来后 PX4 位置估计才会恢复有效，
+                # 否则预检会一直卡在 xy_valid=False / dead_reckoning=True
+                logger.info('启动build_map_drone.service服务...')
+                result = subprocess.run(
+                    ['sudo', 'systemctl', 'start', 'build_map_drone.service'],
+                    capture_output=True, text=True, timeout=30)
+                if result.returncode != 0:
+                    raise RuntimeError(
+                        f'启动build_map_drone.service失败: {result.stderr.strip() or result.stdout.strip()}')
+                logger.info('启动build_map_drone.service服务操作完成')
+
+                if ENABLE_PREFLIGHT_CHECK:
+                    ready, wait_msg = self._wait_preflight_checks(timeout=30.0)
+                    if not ready:
+                        raise RuntimeError(f'预飞行检查未通过: {wait_msg}')
+                    check_code, report = self.preflight_check_node._start_check()
+                    if check_code == 1:
+                        detail = self.preflight_check_node.get_detailed_report() or str(report)
+                        raise RuntimeError(f'预飞行检查未通过: {detail}')
+
+                # 建图服务已启动且预检通过后才回 Ack 200
+                self.send_ack_response(message_data, 200, '地图构建任务已启动', {'task_id': task_id})
+                ack_sent = True
+                logger.info(f'地图构建任务已启动: {task_id}')
+
                 pcd_file_id, col_radar, row_radar, map_width_m, map_height_m = \
-                    self.point_cloud_manager._processing_uav_task(task_id)
+                    self.point_cloud_manager._processing_uav_task(task_id, service_started=True)
 
                 self.save_map(pcd_file_id, col_radar, row_radar, map_width_m, map_height_m)
             
 
             else:
+                self.send_ack_response(message_data, 200, '地图构建任务已启动', {'task_id': task_id})
+                ack_sent = True
                 # 非FFR机器人，通过systemd控制服务
                 logger.info('非FFR机器人类型，通过systemd停止lio_sam_nav2服务并启动auto_buildmap.service服务')
                 result = self.perform_action_manager.perform_action_stand(argv={"mode": 1})
@@ -620,7 +667,21 @@ class MapManager:
             
         except Exception as e:
             logger.error(f'异步构建地图失败: {str(e)}')
-            self.report_build_map_progress(400, f'异步构建地图失败: {str(e)}')
+            # UAV 建图服务若已提前拉起，失败时停止，避免服务残留在后台
+            if ROBOT_TYPE == 'uav':
+                try:
+                    logger.info('建图启动失败，停止build_map_drone.service服务...')
+                    subprocess.run(
+                        ['sudo', 'systemctl', 'stop', 'build_map_drone.service'],
+                        capture_output=True, text=True, timeout=20)
+                    logger.info('停止build_map_drone.service服务操作完成')
+                except Exception as stop_e:
+                    logger.warning(f'停止build_map_drone.service失败: {stop_e}')
+
+            err_msg = f'异步构建地图失败: {str(e)}'
+            if not ack_sent:
+                self.send_ack_response(message_data, 400, err_msg)
+            self.report_build_map_progress(400, err_msg)
             
             # 更新任务状态并发布错误
             with self.task_lock:

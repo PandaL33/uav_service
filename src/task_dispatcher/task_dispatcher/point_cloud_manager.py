@@ -84,12 +84,13 @@ class PointCloudManager:
         
         logger.info('点云任务管理器初始化完成')
     
-    def _processing_uav_task(self, task_id):
+    def _processing_uav_task(self, task_id, service_started=False):
         """
         处理无人机巡检任务
         
         Args:
             task_id: 任务ID
+            service_started: build_map_drone 是否已由调用方提前启动并完成预检
         """
         #self._report_task_status(task_id, TaskStatus.STARTED.value, '任务已开始')
 
@@ -102,11 +103,12 @@ class PointCloudManager:
         # 判断是否飞行完成
         flight_finished = False
 
-        # 启动点云服务（不检查错误）
-        logger.info('启动build_map_drone.service服务...')
-        subprocess.run(['sudo', 'systemctl', 'start', 'build_map_drone.service'], timeout=30)
-        logger.info('启动build_map_drone.service服务操作完成')
-        time.sleep(5)
+        if not service_started:
+            # 启动点云服务（不检查错误）
+            logger.info('启动build_map_drone.service服务...')
+            subprocess.run(['sudo', 'systemctl', 'start', 'build_map_drone.service'], timeout=30)
+            logger.info('启动build_map_drone.service服务操作完成')
+            time.sleep(5)
         
         self.is_executing = True
         self.current_task_id = task_id
