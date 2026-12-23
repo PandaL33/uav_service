@@ -52,6 +52,17 @@ LAND_TIMEOUT = 60.0           # 降落/返航落地确认超时（秒），超�
 BUILD_MAP_START_DELAY = 5.0   # 启动采集服务后的稳定等待（秒）
 MAP_SAVE_TIMEOUT = 60.0       # /map_save 服务调用超时（秒）
 
+# ---------------- 建图任务产物另存 ----------------
+# 建图完成后把 Super-LIO 原始 PCD 分片（scans_*.pcd / filtered_scans_*.pcd / 同名 txt）
+# 和 compress 降采样点云另存到 <BUILD_MAP_ARCHIVE_DIR>/<task_id>/，便于后续提取：
+#   <task_id>/PCD/            原始分片
+#   <task_id>/compress.pcd    降采样+裁剪后的压缩点云（MAP_PCD_COMPRESS_PATH 副本）
+#   <task_id>/meta.json       任务/地图关联信息
+# 原始分片会在下次建图启动时被采集节点清理，必须在建图完成后立即复制。
+BUILD_MAP_ARCHIVE_DIR = '/home/cat/robot_app_data/buildmap'
+# Super-LIO 采集落盘的 PCD 分片目录（对应 lio.map.save_map_dir + '/PCD'）
+BUILD_MAP_FRAGMENT_DIR = '/home/cat/slam_data/pcd/PCD'
+
 # ---------------- 地图管理 ----------------
 # 建图完成后地图归档：<MAP_DATA_DIR>/<点云MD5>/<点云MD5>.pcd 与 <点云MD5>.jpg
 MAP_DATA_DIR = '/home/cat/robot_app_data'
@@ -75,6 +86,20 @@ PCD_MAX_POINTS = 240000       # 发布点数上限
 PCD_VOXEL_CELL = 1.50         # 体素降采样尺寸（米），输出点数过多时会自动放大
 CLOUD_FILE_VOXEL_CELL = 1.50  # 点云详情下发体素降采样尺寸（米）
 CLOUD_FILE_MAX_POINTS = 100000  # 点云详情下发点数上限
+
+# ---------------- 避障距离配置 ----------------
+# App「AVOID:GET / AVOID:SET:<米>」读写；ego_planner_launch.py 启动规划服务时读取
+# 并覆盖 grid_map/obstacles_inflation（当前飞行中不热更新，下次启动规划服务生效）
+AVOID_CONFIG_PATH = '/home/cat/robot_app_data/avoidance.json'
+AVOID_RADIUS_DEFAULT = 0.3
+AVOID_RADIUS_MIN = 0.1
+AVOID_RADIUS_MAX = 2.0
+
+# ---------------- 规划轨迹叠加 ----------------
+# 后端订阅 ego_planner 的 B 样条轨迹并采样为简化 JSON 发布，供 App 叠加显示
+PLAN_PATH_SRC_TOPIC = '/planning/bspline'
+PLAN_PATH_TOPIC = '/robot_app/plan_path'
+PLAN_PATH_SAMPLE = 60
 
 # ---------------- 已采点云数据源 ----------------
 # App「已采点云」页签的数据源：采集链路处理后的点云主题。

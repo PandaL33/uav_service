@@ -10,16 +10,19 @@
 无文件服务器上传（uav_service 的上传/持久化逻辑不迁移）。
 """
 
+import json
 import logging
 import os
+import shutil
 import subprocess
 import threading
 import time
 
 from std_srvs.srv import Trigger
 
-from .config import (BUILD_MAP_START_DELAY, MAP_SAVE_TIMEOUT, PCD_FILE_PATH,
-                     UNIT_BUILD_MAP)
+from .config import (BUILD_MAP_ARCHIVE_DIR, BUILD_MAP_FRAGMENT_DIR,
+                     BUILD_MAP_START_DELAY, MAP_PCD_COMPRESS_PATH,
+                     MAP_SAVE_TIMEOUT, PCD_FILE_PATH, UNIT_BUILD_MAP)
 from .task_event import TaskEvent
 
 logger = logging.getLogger('robot_app_service.mapping_manager')
@@ -157,6 +160,11 @@ class MappingManager:
                                     message='点云处理失败：' + proc_msg)
                 return
 
+            # 6.1 另存建图产物（原始 PCD 分片 + compress 降采样点云）到任务关联目录
+            arch_ok, arch_msg = self._archive_build_map(task_id)
+            if not arch_ok:
+                logger.warning(f'建图任务task_id={task_id}产物另存失败: {arch_msg}')
+
             # 7. 发布处理后的默认点云给 App
             if not os.path.exists(PCD_FILE_PATH):
                 self.events.publish(task_id, TaskEvent.ABORTED,
@@ -210,6 +218,64 @@ class MappingManager:
                 self.current_task_id = None
 
     # ------------------------------------------------------------ 工具
+    def _archive_build_map(self, task_id: str):
+        """另存建图产物到 <BUILD_MAP_ARCHIVE_DIR>/<task_id>/。
+
+        复制 Super-LIO 的原始 PCD 分片目录（PCD/）和 compress 降采样点云
+        （compress.pcd），并写 meta.json 记录任务/地图关联信息。
+        原始分片会被下次建图清理，因此建图完成后立即调用。返回 (是否成功, 提示)。
+        """
+        dest = os.path.join(BUILD_MAP_ARCHIVE_DIR, task_id)
+        try:
+            os.makedirs(dest, exist_ok=True)
+
+            # 1) 原始 PCD 分片（scans_*.pcd / filtered_scans_*.pcd / 同名 .txt 等）
+            frag_count = 0
+            frag_dir = BUILD_MAP_FRAGMENT_DIR
+            if os.path.isdir(frag_dir):
+                dst_frag = os.path.join(dest, 'PCD')
+                os.makedirs(dst_frag, exist_ok=True)
+                for name in sorted(os.listdir(frag_dir)):
+                    src = os.path.join(frag_dir, name)
+                    if os.path.isfile(src):
+                        shutil.copy2(src, os.path.join(dst_frag, name))
+                        frag_count += 1
+                logger.info(f'建图任务{task_id}PCD 分片已另存: {dst_frag}（{frag_count} 个文件）')
+            else:
+                logger.warning(f'PCD 分片目录不存在，跳过分片另存: {frag_dir}')
+
+            # 2) compress 降采样点云
+            compress_dst = os.path.join(dest, 'compress.pcd')
+            compress_size = 0
+            if os.path.isfile(MAP_PCD_COMPRESS_PATH):
+                shutil.copy2(MAP_PCD_COMPRESS_PATH, compress_dst)
+                compress_size = os.path.getsize(compress_dst)
+                logger.info(f'建图任务{task_id}compress 点云已另存: {compress_dst}'
+                            f'（{compress_size} 字节）')
+            else:
+                logger.warning(f'compress 点云不存在，跳过另存: {MAP_PCD_COMPRESS_PATH}')
+
+            # 3) 任务/地图关联信息
+            meta = {
+                'task_id': task_id,
+                'map_name': self.map_name or '',
+                'created': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'fragment_dir_src': frag_dir,
+                'fragment_count': frag_count,
+                'compress_src': MAP_PCD_COMPRESS_PATH,
+                'compress_path': compress_dst,
+                'compress_size': compress_size,
+            }
+            with open(os.path.join(dest, 'meta.json'), 'w', encoding='utf-8') as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+
+            if frag_count == 0 and compress_size == 0:
+                return False, f'未找到可分片的 PCD 或 compress 点云: {dest}'
+            return True, dest
+        except Exception as e:
+            logger.exception(f'建图产物另存异常: {e}')
+            return False, str(e)
+
     def _abort_cleanup(self, task_id: str, message: str):
         try:
             subprocess.Popen(['sudo', 'systemctl', 'stop', UNIT_BUILD_MAP])
