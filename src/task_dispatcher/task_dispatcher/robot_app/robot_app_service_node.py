@@ -195,6 +195,8 @@ class RobotAppServiceNode(Node):
                 response.success, response.message = self._handle_nav_goto(parts, raw)
             elif kind == 'ESTOP':
                 response.success, response.message = self._handle_estop()
+            elif kind == 'AVOID':
+                response.success, response.message = self._handle_avoid(parts)
             else:
                 response.success = False
                 response.message = '未知指令类型: ' + kind
@@ -224,6 +226,51 @@ class RobotAppServiceNode(Node):
         if action == 'STATUS':
             return True, json.dumps(self.platform_bridge.status(), ensure_ascii=False)
         return False, '未知 PLATFORM 指令: ' + action
+
+    # ------------------------------------------------------------ 避障距离配置
+    def _handle_avoid(self, parts):
+        """AVOID:GET / AVOID:SET:<米>：读取/保存避障半径，供 ego_planner 下次启动使用。"""
+        action = parts[1].upper() if len(parts) > 1 else 'GET'
+        if action == 'GET':
+            r = config.AVOID_RADIUS_DEFAULT
+            try:
+                with open(config.AVOID_CONFIG_PATH, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                r = float(data.get('radius', r))
+                r = max(config.AVOID_RADIUS_MIN, min(config.AVOID_RADIUS_MAX, r))
+            except Exception:
+                pass
+            return True, json.dumps({
+                'radius': round(r, 2),
+                'min': config.AVOID_RADIUS_MIN,
+                'max': config.AVOID_RADIUS_MAX,
+                'default': config.AVOID_RADIUS_DEFAULT,
+                'applies': 'next_planner_start',
+            }, ensure_ascii=False)
+        if action == 'SET':
+            if len(parts) < 3:
+                return False, '用法: AVOID:SET:<米>'
+            try:
+                r = float(parts[2])
+            except ValueError:
+                return False, '避障距离格式错误: ' + parts[2]
+            if not (config.AVOID_RADIUS_MIN <= r <= config.AVOID_RADIUS_MAX):
+                return False, (f'避障距离超出范围 {config.AVOID_RADIUS_MIN}~'
+                               f'{config.AVOID_RADIUS_MAX}m: {r}')
+            r = round(r, 2)
+            try:
+                parent = os.path.dirname(config.AVOID_CONFIG_PATH)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                tmp = config.AVOID_CONFIG_PATH + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump({'radius': r, 'updated': time.time()}, f)
+                os.replace(tmp, config.AVOID_CONFIG_PATH)
+            except Exception as exc:
+                return False, '保存避障配置失败: ' + str(exc)
+            return True, (f'避障距离已设为 {r:.2f}m，'
+                          '下次启动规划服务时生效（飞行中不热更新）')
+        return False, '未知 AVOID 指令: ' + action
 
     # ------------------------------------------------------------ 航点存储
     def _handle_waypoint(self, parts):

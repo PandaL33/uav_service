@@ -25,7 +25,8 @@ from std_msgs.msg import String
 
 from .config import (CLOUD_FILE_MAX_POINTS, CLOUD_FILE_VOXEL_CELL,
                      PCD_CHUNK_POINTS, PCD_MAX_POINTS, PCD_VOXEL_CELL,
-                     MAP_IMG_JPEG_QUALITY, MAP_IMG_MAX_SIDE)
+                     MAP_IMG_JPEG_QUALITY, MAP_IMG_MAX_SIDE,
+                     PLAN_PATH_SAMPLE, PLAN_PATH_SRC_TOPIC)
 
 logger = logging.getLogger('robot_app_service.pcd_publisher')
 
@@ -33,6 +34,7 @@ TOPIC_PCL_POSE = '/robot_app/pcl_pose'
 TOPIC_PCD_MAP = '/robot_app/pcd_map'
 TOPIC_CLOUD_FILE = '/robot_app/cloud_file'
 TOPIC_MAP_IMG = '/robot_app/map_img'
+TOPIC_PLAN_PATH = '/robot_app/plan_path'
 
 
 class PcdPublisher:
@@ -77,6 +79,79 @@ class PcdPublisher:
             durability=DurabilityPolicy.VOLATILE,
         )
         self.map_img_pub = node.create_publisher(String, TOPIC_MAP_IMG, map_img_qos)
+
+        # 规划轨迹（ego_planner /planning/bspline → 采样 JSON /robot_app/plan_path）
+        self.plan_path_pub = node.create_publisher(String, TOPIC_PLAN_PATH, 10)
+        self._last_plan_pub_ts = 0.0
+        self._plan_bspline_sub = None
+        try:
+            from traj_utils.msg import Bspline
+        except Exception as exc:
+            logger.warning(f'未找到 traj_utils/Bspline，规划轨迹叠加不可用: {exc}')
+        else:
+            self._plan_bspline_sub = node.create_subscription(
+                Bspline, PLAN_PATH_SRC_TOPIC, self._plan_bspline_cb, 10)
+
+    @staticmethod
+    def _sample_bspline(pos_pts, knots, order, samples=PLAN_PATH_SAMPLE):
+        """对均匀三次 B 样条（knots 为完整节点向量）做 de Boor 采样，返回 [(x,y), ...]。"""
+        n = len(pos_pts)
+        if n == 0:
+            return []
+        if n == 1:
+            return [(float(pos_pts[0].x), float(pos_pts[0].y))]
+        try:
+            p = int(order)
+            if p < 1 or not knots or len(knots) < n + p + 1:
+                raise ValueError('knots length mismatch')
+            u0 = float(knots[p])
+            u1 = float(knots[n])
+            if u1 <= u0:
+                raise ValueError('knots range invalid')
+            ctrl = [(float(pt.x), float(pt.y)) for pt in pos_pts]
+
+            def eval_at(u):
+                k = p
+                for i in range(p, n):
+                    if knots[i] <= u < knots[i + 1] or i == n - 1:
+                        k = i
+                        break
+                d = [list(ctrl[j]) for j in range(k - p, k + 1)]
+                for r in range(1, p + 1):
+                    for j in range(p, r - 1, -1):
+                        i = k - p + j
+                        denom = float(knots[i + p + 1 - r]) - float(knots[i])
+                        a = 0.0 if abs(denom) < 1e-12 else (u - float(knots[i])) / denom
+                        for axis in (0, 1):
+                            d[j][axis] = (1.0 - a) * d[j - 1][axis] + a * d[j][axis]
+                return d[p]
+
+            out = []
+            for s in range(samples):
+                u = u0 + (u1 - u0) * s / max(1, samples - 1)
+                out.append(eval_at(u))
+            return out
+        except Exception:
+            # 参数异常时退化为控制点折线，保证 App 至少能看到规划走向
+            return [(float(pt.x), float(pt.y)) for pt in pos_pts]
+
+    def _plan_bspline_cb(self, msg):
+        try:
+            pts = self._sample_bspline(msg.pos_pts, msg.knots, msg.order, PLAN_PATH_SAMPLE)
+            if len(pts) < 2:
+                return
+            now = time.time()
+            if now - self._last_plan_pub_ts < 0.1:
+                return
+            self._last_plan_pub_ts = now
+            payload = {
+                'id': int(getattr(msg, 'traj_id', 0)),
+                'n': len(pts),
+                'p': [[round(float(x), 2), round(float(y), 2)] for x, y in pts],
+            }
+            self.plan_path_pub.publish(String(data=json.dumps(payload, separators=(',', ':'))))
+        except Exception as exc:
+            logger.debug(f'规划轨迹转发失败: {exc}')
 
     # ------------------------------------------------------------ 定位转发
     def _pcl_pose_cb(self, msg: PoseWithCovarianceStamped):
