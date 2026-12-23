@@ -668,7 +668,17 @@ class TaskDispatcherNode(Node):
     def _handle_service_control(self, message_data, command_name):
         """处理服务控制命令"""
         logger.info(f'收到{command_name}命令')
-        service_control_result = handle_service_control_request(message_data.get('body', {'services': []}).get('services', []))
+        body = message_data.get('body', {'services': []}) or {}
+        services = body.get('services', []) or []
+        # 平台停服/重启前先终止当前任务并清除 comms 的 goal/自动切换状态，
+        # 否则任务线程或 comms 会继续尝试解锁/起飞。
+        if any(isinstance(s, dict) and s.get('control') in ('stop', 'restart') for s in services):
+            try:
+                self.cruise_uav_task_manager.cancel_for_service_stop(
+                    f'{command_name}: {services}')
+            except Exception as e:
+                logger.warning(f'停服前取消任务失败: {e}')
+        service_control_result = handle_service_control_request(services)
         self.send_ack_response(message_data, 200, 'ok', service_control_result)
     
     def _handle_initial_pose(self, message_data, action_name):

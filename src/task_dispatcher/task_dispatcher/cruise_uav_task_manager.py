@@ -698,6 +698,51 @@ class CruiseUavTaskManager:
         except Exception as e:
             logger.error(f'[即时指令] 发布 /stop_planning 失败: {e}')
 
+    def _is_task_active(self, task_id) -> bool:
+        with self._lock:
+            return bool(self.is_executing) and str(self.current_task_id) == str(task_id)
+
+    def _cancel_goal_in_comms(self) -> bool:
+        """通知 comms 清除缓存 goal/自动切换状态，立即终止 ARM/起飞重试。"""
+        try:
+            client = self._get_rkdrone_cmd_client(wait_timeout=1.0)
+            if client is None or not client.service_is_ready():
+                logger.warning('RKDroneCmd 服务不可用，跳过取消目标点通知')
+                return False
+            request = RKDroneCmd.Request()
+            request.command = 'CANCEL_GOAL'
+            future = client.call_async(request)
+            deadline = time.time() + 1.5
+            while not future.done() and time.time() < deadline:
+                time.sleep(0.02)
+            if not future.done():
+                logger.warning('取消目标点命令调用超时')
+                return False
+            ok = bool(future.result().success)
+            logger.info(f'已通知 comms 取消目标点/解锁重试: success={ok}')
+            return ok
+        except Exception as e:
+            logger.warning(f'通知 comms 取消目标点失败: {e}')
+            return False
+
+    def cancel_for_service_stop(self, reason: str = '平台停止服务'):
+        """平台停服/重启前终止当前任务并清除 goal，避免继续尝试解锁。"""
+        with self._lock:
+            had_task = bool(self.is_executing) or self.current_task_id is not None
+            self.is_executing = False
+            self.current_task_id = None
+            self.cruises = []
+            self.task_paused = False
+        if had_task:
+            try:
+                self.ros_topic_subscriber.set_cruises(self.cruises)
+            except Exception:
+                pass
+        self.perform_action_manager.set_stop_action(True)
+        self._publish_stop_planning()
+        self._cancel_goal_in_comms()
+        logger.info(f'[服务控制] 已取消当前任务并清理目标点: {reason}')
+
     def _stop_ego_planner_service(self):
         """停止导航服务（幂等）：点云落盘后调用一次，任务收尾再调一次不会重复执行。"""
         if self._ego_planner_stopped:
@@ -708,7 +753,8 @@ class CruiseUavTaskManager:
         subprocess.Popen(['sudo', 'systemctl', 'stop', 'ego_planner.service'])
         logger.info('停止ego_planner.service服务操作完成')
 
-    def _wait_offboard_control_mode(self, timeout: float = 120.0, freshness: float = 2.0) -> bool:
+    def _wait_offboard_control_mode(self, timeout: float = 120.0, freshness: float = 2.0,
+                                    task_id=None) -> bool:
         """等待 comms 的 /rkdrone/cmd 服务就绪，不订阅高频 PX4 心跳。
 
         保留原方法名，避免扩大任务流程 diff；freshness 已无对应订阅，仅为
@@ -720,6 +766,9 @@ class CruiseUavTaskManager:
         last_log_time = start_time
         logger.info(f'等待 rkdrone_communication 命令服务（最长 {timeout}s）...')
         while time.time() < deadline and rclpy.ok():
+            if task_id is not None and not self._is_task_active(task_id):
+                logger.info(f'任务{task_id}等待 comms 服务期间已被停止，终止等待')
+                return False
             remaining = max(0.1, min(1.0, deadline - time.time()))
             client = self._get_rkdrone_cmd_client(wait_timeout=remaining)
             if client is not None and client.service_is_ready():
@@ -739,7 +788,7 @@ class CruiseUavTaskManager:
         self.rkdrone_cmd_service = getattr(self.node, '_shared_rkdrone_cmd_service', '')
         return client
 
-    def _engage_offboard_mode(self, timeout: float = 10.0) -> Tuple[bool, str]:
+    def _engage_offboard_mode(self, timeout: float = 10.0, task_id=None) -> Tuple[bool, str]:
         """经 /rkdrone/cmd 请求切 OFFBOARD，并确认 PX4 的 nav_state 真的进入 OFFBOARD。
 
         不直写 /fmu/in/vehicle_command：飞行控制指令唯一写者是 rkdrone_communication。
@@ -750,6 +799,9 @@ class CruiseUavTaskManager:
         deadline = time.time() + timeout
         last_request_time = 0.0
         while time.time() < deadline and rclpy.ok():
+            if task_id is not None and not self._is_task_active(task_id):
+                logger.info(f'任务{task_id}切 OFFBOARD 期间已被停止')
+                return False, '任务已取消'
             status = self.ros_topic_subscriber.get_vehicle_status()
             if status is not None and status.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD:
                 logger.info('PX4 已进入 OFFBOARD 模式')
@@ -778,7 +830,7 @@ class CruiseUavTaskManager:
         return False, f'PX4 nav_state 未在 {timeout}s 内进入 OFFBOARD'
 
     def _wait_preflight_checks(self, timeout: float = 30.0, poll_interval: float = 0.5,
-                               log_interval: float = 5.0) -> Tuple[bool, str]:
+                               log_interval: float = 5.0, task_id=None) -> Tuple[bool, str]:
         """等待 PX4 的 pre_flight_checks_pass 变为 True。
 
         刚切入 OFFBOARD 时，PX4 侧的航向估计（heading_good_for_control）与 offboard
@@ -791,6 +843,9 @@ class CruiseUavTaskManager:
         detail = '未收到 vehicle_status'
         logger.info(f'等待 PX4 预飞行检查通过（最长 {timeout}s）...')
         while time.time() < deadline and rclpy.ok():
+            if task_id is not None and not self._is_task_active(task_id):
+                logger.info(f'任务{task_id}等待预飞行检查期间已被停止')
+                return False, '任务已取消'
             status = self.ros_topic_subscriber.get_vehicle_status()
             if status is not None and status.pre_flight_checks_pass:
                 logger.info(f'PX4 预飞行检查已通过，耗时 {time.time() - start_time:.1f}s')
@@ -815,7 +870,7 @@ class CruiseUavTaskManager:
         self._stop_ego_planner_service()
         self._dock_rollback_after_takeoff_failure(task_id)
         self._report_task_status(task_id, TaskStatus.ABORTED.value, msg)
-        self.reset_status()
+        self.reset_status(task_id)
 
     def _wait_landed(self, timeout: float) -> bool:
         """等 PX4 落定上锁（arming_state=DISARMED）。上锁由 comms 的落地检测流程负责，
@@ -1052,6 +1107,8 @@ class CruiseUavTaskManager:
             self.ros_topic_subscriber.set_cruises(self.cruises)
             self._report_task_status(task_id, TaskStatus.CANCELED.value, '巡检任务取消')
             self.perform_action_manager.set_stop_action(True)
+            self._publish_stop_planning()
+            self._cancel_goal_in_comms()
             
             if task_id and str(task_id) != str(current_task):
                 logger.warning(f'指定的任务ID与当前执行的任务不匹配: {task_id} vs {current_task}')
@@ -1122,9 +1179,36 @@ class CruiseUavTaskManager:
             # 发布状态消息
             self.mqtt_client.publish(self.mqtt_response_topic, json.dumps(status_msg))
             logger.debug(f'已上报任务状态: taskId={task_id}, taskProgress={taskProgress}, message={error_msg}')
+            # 同步给 App（/robot_app/task_event），让遥控端实时刷新平台任务状态
+            self._publish_app_task_event(task_id, taskProgress, error_msg, file_id, file_type)
             
         except Exception as e:
             logger.error(f'上报任务状态失败: {str(e)}')
+
+    def _publish_app_task_event(self, task_id, task_progress, message='',
+                                file_id='', file_type=''):
+        """把平台任务状态（0启动/1进行中/2完成/3中断）转成 App 任务事件。"""
+        bridge = getattr(self, 'platform_bridge', None)
+        if bridge is None:
+            return
+        event_map = {0: 'STARTED', 1: 'IN_PROGRESS', 2: 'COMPLETED',
+                     3: 'ABORTED', 4: 'CANCELED'}
+        try:
+            event = event_map.get(int(task_progress))
+        except (TypeError, ValueError):
+            event = None
+        if not event:
+            return
+        extra = {'source': 'platform'}
+        if file_id:
+            extra['fileId'] = file_id
+        if file_type:
+            extra['fileType'] = file_type
+        try:
+            bridge.publish_task_event(str(task_id), event, progress=0,
+                                      message=message or '', **extra)
+        except Exception as e:
+            logger.warning(f'同步平台任务状态到 App 失败: {e}')
     
     def send_ack_response(self, original_message, status, error_msg, body=None):
         """
@@ -1181,9 +1265,20 @@ class CruiseUavTaskManager:
         try:
             # self._report_task_status(task_id, TaskStatus.STARTED.value, '任务已开始')
             
-            # 等待服务
-            time.sleep(15)
-                
+            # 默认机型保留服务启动等待；无人机在进入本函数前已确认 comms/OFFBOARD 就绪，
+            # 不再固定睡 15s 拖延任务启动。等待期间可被停止指令立即打断。
+            if ROBOT_TYPE == "default":
+                wait_deadline = time.time() + 15
+                while time.time() < wait_deadline and rclpy.ok():
+                    if not self._is_task_active(task_id):
+                        logger.info(f'任务{task_id}在等待服务期间已被停止/替换，跳过执行')
+                        return
+                    time.sleep(0.2)
+
+            if not self._is_task_active(task_id):
+                logger.info(f'任务{task_id}在开始前已被停止/替换，跳过执行')
+                return
+
             # 标记为正在执行（已经在线程外部设置）
             with self._lock:
                 self.cruises = [{'taskId': task_id, 'status': True}]
@@ -1381,8 +1476,8 @@ class CruiseUavTaskManager:
             self._report_task_status(task_id, TaskStatus.ABORTED.value, str(e))
 
         finally:
-            # 确保重置状态
-            self.reset_status()
+            # 确保重置状态（仅重置本任务，避免旧线程覆盖新任务）
+            self.reset_status(task_id)
 
             # 关闭所有未关闭的算法
             for algo_id in starting_algo_ids:
@@ -1419,7 +1514,7 @@ class CruiseUavTaskManager:
                             msg = f"雨量过大，禁止起飞. 雨量:{rainfall}"
                             logger.warning(msg)
                             self._report_task_status(task_id, TaskStatus.ABORTED.value, msg)
-                            self.reset_status()
+                            self.reset_status(task_id)
                             return
                         
                         wind_speed = device_data.get('wind_speed', 0.0)
@@ -1427,7 +1522,7 @@ class CruiseUavTaskManager:
                             msg = f"风速过大，禁止起飞. 风速:{wind_speed}"
                             logger.warning(msg)
                             self._report_task_status(task_id, TaskStatus.ABORTED.value, msg)
-                            self.reset_status()
+                            self.reset_status(task_id)
                             return
                         
                         dock_status, dock_msg = self.dock_control_client.takeoff_sequence()
@@ -1435,7 +1530,7 @@ class CruiseUavTaskManager:
                             # 起飞序列可能已开盖/展开推杆，失败必须把机库恢复到闭合状态
                             self._dock_rollback_after_takeoff_failure(task_id)
                             self._report_task_status(task_id, TaskStatus.ABORTED.value, dock_msg)
-                            self.reset_status()
+                            self.reset_status(task_id)
                             return
 
                     except Exception as e:
@@ -1443,13 +1538,18 @@ class CruiseUavTaskManager:
                         # 机库动作异常必须中止任务，避免推杆/舱盖未就绪就起飞
                         self._dock_rollback_after_takeoff_failure(task_id)
                         self._report_task_status(task_id, TaskStatus.ABORTED.value, f'起飞序列执行异常: {str(e)}')
-                        self.reset_status()
+                        self.reset_status(task_id)
                         return
 
                 # 开盖后的起飞前准备：先起导航服务，再确认 comms 命令通道，最后切 OFFBOARD。
                 # 顺序原因：ego_planner.service 内含 rkdrone_communication；服务未就绪时
                 # 无法请求 OFFBOARD，未接遥控器时 PX4 还可能退回 LOITER，导致 preflight 失败。
                 # 开盖后的起飞前准备失败（地图/规划服务）同样需要回滚机库
+                if not self._is_task_active(task_id):
+                    logger.info(f'任务{task_id}在起飞准备前已被停止/替换，取消起飞准备')
+                    if ENABLE_DOCK_CONTROL:
+                        self._dock_rollback_after_takeoff_failure(task_id)
+                    return
                 try:
                     map_file_id = body['mapFileId']
                     map_file_uri = body['mapFileUri']
@@ -1457,12 +1557,19 @@ class CruiseUavTaskManager:
                     rmap = self.map_manager.update_pcd_map(map_file_id, map_file_uri)
                     logger.info(f"更新pcd地图完成: {rmap}")
                     # 地图切换成功后归档到 App 地图库，并把平台任务投影到该地图
+                    # （平台桥内部异步执行，不阻塞 ego_planner 启动）
                     if self.platform_bridge is not None and rmap:
                         try:
                             self.platform_bridge.on_platform_map_updated(
                                 map_file_id, map_file_uri, body.get('mapName'))
                         except Exception as e:
                             logger.warning(f'归档地图到 App 失败: {e}')
+
+                    if not self._is_task_active(task_id):
+                        logger.info(f'任务{task_id}在地图更新后已被停止/替换，取消启动导航服务')
+                        if ENABLE_DOCK_CONTROL:
+                            self._dock_rollback_after_takeoff_failure(task_id)
+                        return
 
                     logger.info('启动ego_planner.service服务...')
                     subprocess.run(['sudo', 'systemctl', 'start', 'ego_planner.service'], timeout=120)
@@ -1474,14 +1581,24 @@ class CruiseUavTaskManager:
                     raise
 
                 # 等待 comms 命令服务（ego_planner / rkdrone_communication 就绪）
-                if not self._wait_offboard_control_mode():
+                if not self._wait_offboard_control_mode(task_id=task_id):
+                    if not self._is_task_active(task_id):
+                        logger.info(f'任务{task_id}在等待 comms 服务期间已被停止，跳过起飞前收尾上报')
+                        if ENABLE_DOCK_CONTROL:
+                            self._dock_rollback_after_takeoff_failure(task_id)
+                        return
                     self._abort_before_takeoff(
                         task_id, 'rkdrone_communication 命令服务未就绪，ego_planner 通信节点启动异常')
                     return
 
                 # 切换到 OFFBOARD：走 /rkdrone/cmd 命令通道，飞行控制指令唯一写者是 rkdrone_communication
-                offboard_ok, offboard_msg = self._engage_offboard_mode()
+                offboard_ok, offboard_msg = self._engage_offboard_mode(task_id=task_id)
                 if not offboard_ok:
+                    if not self._is_task_active(task_id):
+                        logger.info(f'任务{task_id}在切 OFFBOARD 期间已被停止，跳过起飞前收尾上报')
+                        if ENABLE_DOCK_CONTROL:
+                            self._dock_rollback_after_takeoff_failure(task_id)
+                        return
                     self._abort_before_takeoff(task_id, f'切换 OFFBOARD 失败: {offboard_msg}')
                     return
 
@@ -1489,8 +1606,13 @@ class CruiseUavTaskManager:
                 if ENABLE_PREFLIGHT_CHECK:
                     # 刚切 OFFBOARD 时航向估计/offboard 信号有效位尚未收敛，
                     # 先等待 PX4 预飞行检查就绪，再按快照判定，避免瞬态误判
-                    ready, wait_msg = self._wait_preflight_checks()
+                    ready, wait_msg = self._wait_preflight_checks(task_id=task_id)
                     if not ready:
+                        if not self._is_task_active(task_id):
+                            logger.info(f'任务{task_id}在预飞行检查期间已被停止，跳过起飞前收尾上报')
+                            if ENABLE_DOCK_CONTROL:
+                                self._dock_rollback_after_takeoff_failure(task_id)
+                            return
                         self._abort_before_takeoff(task_id, f'预飞行检查未通过: {wait_msg}')
                         return
                     check_code, report = self.preflight_check_node._start_check()
@@ -1501,6 +1623,12 @@ class CruiseUavTaskManager:
                         # 机库此时已开盖，自检不通过必须回滚，否则机舱一直敞着
                         self._abort_before_takeoff(task_id, detail)
                         return
+
+                if not self._is_task_active(task_id):
+                    logger.info(f'任务{task_id}在起飞前已被停止/替换，取消执行')
+                    if ENABLE_DOCK_CONTROL:
+                        self._dock_rollback_after_takeoff_failure(task_id)
+                    return
 
                 # 执行巡检任务
                 self._processing_cruise_task(task_id, body)
@@ -1516,15 +1644,17 @@ class CruiseUavTaskManager:
             logger.error(f'线程执行巡检任务时出错: {str(e)}')
             # 上报任务失败状态
             self._report_task_status(task_id, TaskStatus.ABORTED.value, str(e))
-            self.reset_status()
+            self.reset_status(task_id)
 
-    def reset_status(self):
+    def reset_status(self, task_id=None):
         """
-        重置任务执行状态
-
+        重置任务执行状态；传入 task_id 时仅重置该任务，避免旧线程覆盖新任务状态。
         """
         # 标记为未执行
         with self._lock:
+            if task_id is not None and str(self.current_task_id) != str(task_id):
+                logger.info(f'任务{task_id}已不是当前任务({self.current_task_id})，跳过状态重置')
+                return
             self.is_executing = False
             self.current_task_id = None
             self.cruises = []

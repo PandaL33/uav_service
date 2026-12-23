@@ -781,6 +781,10 @@ class RobotAppServiceNode(Node):
             path = self._task_list_path(md5)
             tasks = self._load_task_list(path)
             tid = str(data.get('id', ''))
+            existing = next((t for t in tasks if str(t.get('id')) == tid), None)
+            if (data.get('source') == 'platform' or data.get('platform') is True
+                    or (existing and existing.get('source') == 'platform')):
+                return False, '平台下发任务由平台管理，App 仅查看状态，不能修改'
             tasks = [t for t in tasks if str(t.get('id')) != tid]
             tasks.insert(0, data)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -798,6 +802,9 @@ class RobotAppServiceNode(Node):
                 return False, '点云文件不存在: ' + config.PCD_FILE_PATH
             path = self._task_list_path(md5)
             tasks = self._load_task_list(path)
+            target = next((t for t in tasks if str(t.get('id')) == tid), None)
+            if target and target.get('source') == 'platform':
+                return False, '平台下发任务由平台管理，App 不能删除'
             rest = [t for t in tasks if str(t.get('id')) != tid]
             if len(rest) == len(tasks):
                 return False, '任务不存在: ' + tid

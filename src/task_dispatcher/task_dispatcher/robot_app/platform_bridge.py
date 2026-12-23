@@ -21,11 +21,15 @@ import time
 from pathlib import Path
 
 from . import config
+from .task_event import TaskEvent
 
 logger = logging.getLogger('task_dispatcher.platform_bridge')
 
 # 平台任务目录（按 mapFileId 索引，跨地图保存平台下发过的任务）
 PLATFORM_TASKS_CATALOG = os.path.join(config.MAP_DATA_DIR, 'platform_tasks.json')
+
+# 与 App 端 RobotConfig.MAP_RANGE_M 保持一致：App 归一化坐标 0~1 对应 ENU [-80m, 80m]
+APP_MAP_RANGE_M = 80.0
 
 # 始终放行的安全类指令前缀
 _SAFETY_KINDS = ('ESTOP',)
@@ -51,6 +55,14 @@ class PlatformBridge:
         self._lock = threading.Lock()
         self.app_node = None
         self._platform_busy_provider = None
+        # 点云 MD5 缓存：key=路径, value=((mtime_ns, size), md5)
+        self._md5_cache = {}
+        # 后台数据同步线程：App 侧数据落盘/地图归档不阻塞任务下发与执行
+        self._bg_cv = threading.Condition(self._lock)
+        self._bg_thread = None
+        self._bg_sync_dirty = False
+        self._bg_archive = None
+        self._bg_stop = False
 
     # ------------------------------------------------------------ 挂接
     def attach_app_node(self, app_node):
@@ -94,33 +106,112 @@ class PlatformBridge:
 
     @staticmethod
     def _platform_to_app_task(body):
-        """平台 body -> App 任务 dict（兼容 App 的 points 与 cruises 两种格式）。"""
+        """平台 body -> App 任务 dict。
+
+        平台 cruises[].pos 为 ENU 米坐标，App TaskItem 用 0~1 归一化坐标显示/回放，
+        这里按 App 同一映射（±80m -> 0~1）转换；同时补齐 App 任务详情页字段与
+        source=platform 标记（App 据此识别平台只读任务）。
+        """
         task_id = str(body.get('taskId', ''))
         points = []
-        for c in body.get('cruises', []) or []:
+        for i, c in enumerate(body.get('cruises', []) or []):
             if not isinstance(c, dict):
                 continue
             pos = c.get('pos') if isinstance(c.get('pos'), dict) else c
+            ex = float(pos.get('x', 0.0) or 0.0)
+            ey = float(pos.get('y', 0.0) or 0.0)
+            ez = float(pos.get('z', 0.0) or 0.0)
             points.append({
-                'x': float(pos.get('x', 0.0) or 0.0),
-                'y': float(pos.get('y', 0.0) or 0.0),
-                'z': float(pos.get('z', 0.0) or 0.0),
-                'd': float(pos.get('d', 0.0) or 0.0),
+                'name': f'航点{i + 1}',
+                'done': False,
+                'x': round(ex / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
+                'y': round(ey / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
+                'height': ez,
+                'w': 0.0,
             })
+        map_name = body.get('mapName') or ''
+        now = time.strftime('%Y-%m-%d %H:%M:%S')
         return {
             'id': task_id,
             'taskId': task_id,
             'name': body.get('taskName') or task_id,
             'taskName': body.get('taskName') or task_id,
+            'type': '平台任务',
+            'area': map_name or '平台地图',
+            'map': map_name,
+            'device': body.get('sn') or body.get('deviceSn') or '平台',
+            'status': '待执行',
+            'scheme': '平台下发',
+            'lastRun': '—',
+            'nextRun': '—',
+            'creator': '平台',
+            'createdAt': now,
             'points': points,
             'cruises': body.get('cruises', []) or [],
             'mapFileId': body.get('mapFileId', ''),
             'mapFileUri': body.get('mapFileUri', ''),
-            'mapName': body.get('mapName', ''),
+            'mapName': map_name,
             'source': 'platform',
             'platform': True,
             'saved_ts': int(time.time() * 1000),
         }
+
+    @classmethod
+    def _upgrade_app_task(cls, task):
+        """兼容升级旧版平台任务投影：旧格式 points 为 ENU 米 {x,y,z,d}，补齐 App 字段。"""
+        t = dict(task or {})
+        t.setdefault('source', 'platform')
+        t.setdefault('platform', True)
+        if not t.get('type'):
+            t['type'] = '平台任务'
+        if not t.get('scheme'):
+            t['scheme'] = '平台下发'
+        if not t.get('creator'):
+            t['creator'] = '平台'
+        if not t.get('createdAt'):
+            t['createdAt'] = time.strftime('%Y-%m-%d %H:%M:%S')
+        if not t.get('area'):
+            t['area'] = t.get('mapName') or '平台地图'
+        if not t.get('map'):
+            t['map'] = t.get('mapName', '')
+        if not t.get('device'):
+            t['device'] = '平台'
+        if not t.get('status'):
+            t['status'] = '待执行'
+        pts_in = t.get('points') or []
+        if pts_in and all(isinstance(p, dict) and 'height' not in p
+                          and ('z' in p or 'd' in p or 'x' in p) for p in pts_in):
+            pts = []
+            for i, p in enumerate(pts_in):
+                ex = float(p.get('x', 0.0) or 0.0)
+                ey = float(p.get('y', 0.0) or 0.0)
+                ez = float(p.get('z', 0.0) or 0.0)
+                pts.append({
+                    'name': f'航点{i + 1}',
+                    'done': False,
+                    'x': round(ex / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
+                    'y': round(ey / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
+                    'height': ez,
+                    'w': 0.0,
+                })
+            t['points'] = pts
+        return t
+
+    # ------------------------------------------------------------ App 事件通知
+    def publish_task_event(self, task_id, event, progress=0, message='', **extra):
+        """把平台任务事件同步到 App 的 /robot_app/task_event（App 节点未挂接时跳过）。"""
+        node = self.app_node
+        events = getattr(node, 'events', None) if node is not None else None
+        if events is None:
+            return
+        try:
+            events.publish(task_id, event, progress=progress, message=message, **extra)
+        except Exception as e:
+            logger.warning(f'向 App 发布任务事件失败 {event}/{task_id}: {e}')
+
+    def notify_tasks_changed(self, message='任务列表已更新'):
+        """通知 App 重新加载机载任务列表（平台任务下发/同步完成后调用）。"""
+        self.publish_task_event('', TaskEvent.TASKS_CHANGED, message=message)
 
     def on_platform_cruise_task(self, body):
         """平台 SetCruiseTask：写入平台任务目录，并同步到当前地图的 App 任务列表。"""
@@ -142,17 +233,82 @@ class PlatformBridge:
                 'updated_ts': int(time.time() * 1000),
             }
             self._write_catalog(catalog)
-            self._sync_tasks_to_current_map_locked(catalog)
-        logger.info(f'平台任务已同步到 App 任务库: {task_id} ({app_task["name"]}, '
+            self._schedule_sync_locked()
+        logger.info(f'平台任务已接收并排队同步到 App 任务库: {task_id} ({app_task["name"]}, '
                     f'{len(app_task["points"])} 航点)')
         return app_task
 
-    def _current_map_md5(self):
-        return _file_md5(config.PCD_FILE_PATH)
+    def _ensure_worker_locked(self):
+        if self._bg_thread is not None and self._bg_thread.is_alive():
+            return
+        self._bg_stop = False
+        self._bg_thread = threading.Thread(
+            target=self._bg_loop, daemon=True, name='platform-bridge-sync')
+        self._bg_thread.start()
 
-    def _sync_tasks_to_current_map_locked(self, catalog):
+    def _schedule_sync_locked(self):
+        self._ensure_worker_locked()
+        self._bg_sync_dirty = True
+        self._bg_cv.notify()
+
+    def _schedule_archive_locked(self, map_file_id, map_name):
+        self._ensure_worker_locked()
+        self._bg_archive = (map_file_id, map_name)
+        self._bg_cv.notify()
+
+    def _bg_loop(self):
+        while True:
+            with self._bg_cv:
+                while (not self._bg_sync_dirty and self._bg_archive is None
+                       and not self._bg_stop):
+                    self._bg_cv.wait()
+                if self._bg_stop:
+                    return
+                sync_dirty = self._bg_sync_dirty
+                archive = self._bg_archive
+                self._bg_sync_dirty = False
+                self._bg_archive = None
+            if archive is not None:
+                try:
+                    self._archive_map(*archive)
+                except Exception as e:
+                    logger.warning(f'后台归档平台地图异常: {e}')
+                continue
+            if sync_dirty:
+                try:
+                    self.sync_platform_tasks()
+                except Exception as e:
+                    logger.warning(f'后台同步平台任务异常: {e}')
+                else:
+                    # tasks.json 已落盘后再通知 App 重新加载，避免 App 读到旧文件
+                    self.notify_tasks_changed()
+
+    def close(self):
+        with self._bg_cv:
+            self._bg_stop = True
+            self._bg_cv.notify_all()
+
+    def _current_map_md5(self):
+        path = str(config.PCD_FILE_PATH)
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        key = (st.st_mtime_ns, st.st_size)
+        with self._lock:
+            cached = self._md5_cache.get(path)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        md5 = _file_md5(path)
+        if md5:
+            with self._lock:
+                self._md5_cache[path] = (key, md5)
+        return md5
+
+    def _sync_tasks_to_current_map_locked(self, catalog, md5=None):
         """把平台任务目录中匹配当前地图（或未指定地图）的任务投影到 App tasks.json。"""
-        md5 = self._current_map_md5()
+        if md5 is None:
+            md5 = _file_md5(config.PCD_FILE_PATH)
         if not md5:
             return 0
         path = Path(config.TASKS_DATA_DIR) / md5 / 'tasks.json'
@@ -169,7 +325,7 @@ class PlatformBridge:
         platform_tasks = []
         for tid, rec in catalog.items():
             app_task = rec.get('app_task') or {}
-            t = dict(app_task)
+            t = self._upgrade_app_task(app_task)
             t['map_md5'] = md5
             platform_tasks.append(t)
         merged = platform_tasks + local_tasks
@@ -182,9 +338,11 @@ class PlatformBridge:
 
     def sync_platform_tasks(self):
         """把平台任务目录重新同步到当前地图任务列表，返回任务数量。"""
+        # 大点云 MD5 计算放在锁外，避免阻塞平台任务接收回调
+        md5 = self._current_map_md5()
         with self._lock:
             catalog = self._read_catalog()
-            return self._sync_tasks_to_current_map_locked(catalog)
+            return self._sync_tasks_to_current_map_locked(catalog, md5=md5)
 
     def list_platform_tasks(self):
         with self._lock:
@@ -193,7 +351,16 @@ class PlatformBridge:
 
     # ------------------------------------------------------------ 平台地图归档
     def on_platform_map_updated(self, map_file_id, map_file_uri=None, map_name=None):
-        """平台任务下载并切换 3dmap.pcd 后，把当前地图归档到 App 地图库。"""
+        """平台任务下载并切换 3dmap.pcd 后，把当前地图归档到 App 地图库。
+
+        归档涉及栅格化/点云拷贝等重操作，统一放到后台线程执行，不阻塞任务启动。
+        """
+        with self._lock:
+            self._schedule_archive_locked(map_file_id, map_name or map_file_id)
+        logger.info(f'平台地图归档已排队: id={map_file_id} name={map_name or map_file_id}')
+        return None
+
+    def _archive_map(self, map_file_id, map_name):
         md5 = self._current_map_md5()
         if not md5:
             return None
@@ -202,8 +369,9 @@ class PlatformBridge:
                 record, msg = self.app_node.map_manager.save_map(name=map_name or map_file_id)
                 if record:
                     logger.info(f'平台地图已归档到 App 地图库: {record.get("name")} md5={md5}')
-                    # 归档后把平台任务投影到该地图
+                    # 归档后把平台任务投影到该地图，并通知 App 刷新
                     self.sync_platform_tasks()
+                    self.notify_tasks_changed()
                     return record
                 logger.warning(f'平台地图归档失败: {msg}')
             else:

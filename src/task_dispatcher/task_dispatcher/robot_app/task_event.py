@@ -37,6 +37,8 @@ class TaskEvent:
     RTL_DONE = 'RTL_DONE'
     ACCEPTED = 'ACCEPTED'
     REJECTED = 'REJECTED'
+    # 平台任务列表变更（taskId 为空），App 收到后重新 TASKS:LOAD 刷新列表
+    TASKS_CHANGED = 'TASKS_CHANGED'
 
 
 class TaskEventPublisher:
