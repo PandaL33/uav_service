@@ -502,8 +502,8 @@ public class FlyMapView extends View {
         int zb = baseZoom();
         double sf = Math.pow(2, zoom - zb);
         double[] wc = project(centerLat, centerLon, zb);
-        centerLon = unprojectX(wc[0] - dx / sf, zb);
-        centerLat = unprojectY(wc[1] - dy / sf, zb);
+        centerLon = unprojectX(wc[0] + dx / sf, zb);
+        centerLat = unprojectY(wc[1] + dy / sf, zb);
         // 限制视野中心偏离园区不超过约 2km，避免迷失
         double maxOff = 0.02;
         centerLat = Math.max(RobotConfig.MAP_ORIGIN_LAT - maxOff,
