@@ -617,6 +617,10 @@ class MapManager:
                         f'启动build_map_drone.service失败: {result.stderr.strip() or result.stdout.strip()}')
                 logger.info('启动build_map_drone.service服务操作完成')
 
+                # 服务已拉起即回 Ack 200，平台立即进入建图流程；预检在后台继续
+                self.send_ack_response(message_data, 200, '地图构建任务已启动', {'task_id': task_id})
+                ack_sent = True
+
                 if ENABLE_PREFLIGHT_CHECK:
                     ready, wait_msg = self._wait_preflight_checks(timeout=30.0)
                     if not ready:
@@ -626,9 +630,6 @@ class MapManager:
                         detail = self.preflight_check_node.get_detailed_report() or str(report)
                         raise RuntimeError(f'预飞行检查未通过: {detail}')
 
-                # 建图服务已启动且预检通过后才回 Ack 200
-                self.send_ack_response(message_data, 200, '地图构建任务已启动', {'task_id': task_id})
-                ack_sent = True
                 logger.info(f'地图构建任务已启动: {task_id}')
 
                 pcd_file_id, col_radar, row_radar, map_width_m, map_height_m = \
