@@ -1,0 +1,41 @@
+{
+  "rosbridge": {
+    "host": "192.168.144.200",
+    "port": 9090
+  },
+  "video": {
+    "rtspUrl": "rtsp://192.168.144.25:8554/main.264",
+    "codec": "h265",
+    "forceTcp": true,
+    "timeoutMs": 5000,
+    "retryMs": 5000,
+    "bufferMinMs": 60,
+    "bufferMaxMs": 1000,
+    "bufferPlaybackMs": 30,
+    "bufferRebufferMs": 60,
+    "latencyCheckMs": 33,
+    "latencyTargetMs": 100,
+    "latencyHighMs": 250,
+    "maxCatchUpSpeed": 2.0,
+    "catchupStartMs": 800,
+    "catchupStopMs": 80,
+    "keyframeJumpEnabled": true,
+    "gopMs": 2000,
+    "keyframeMarginMs": 80,
+    "latencyJumpMs": 2500,
+    "latencyJumpHoldMs": 1500
+  },
+  "control": {
+    "takeoffHeightM": 30.0,
+    "defaultTaskHeightM": 3.0,
+    "navHeightMin": 0,
+    "navHeightMax": 200
+  },
+  "map": {
+    "rangeM": 80.0,
+    "originLon": 118.035902,
+    "originLat": 24.612154,
+    "tiandituTk": "4a98f44dcaf723cdccddb78f7c912aa3"
+  },
+  "useMockClient": false
+}
