@@ -255,6 +255,8 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         send(subscribe(RobotConfig.TOPIC_SERVICE_STATE, 10, "reliable", "volatile"));
         send(subscribe(RobotConfig.TOPIC_MISSION_EVENT, 10, "reliable", "volatile"));
         send(subscribe(RobotConfig.TOPIC_TASK_EVENT, 10, "reliable", "transient_local"));
+        // 规划器 B 样条轨迹（world ENU 米，采样点 JSON），用于点云地图叠加
+        send(subscribe(RobotConfig.TOPIC_PLAN_PATH, 2, "reliable", "volatile"));
         markOnline(true, "rosbridge 已连接");
     }
 
@@ -359,6 +361,9 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
                     break;
                 case RobotConfig.TOPIC_TASK_EVENT:
                     applyTaskEvent(data);
+                    break;
+                case RobotConfig.TOPIC_PLAN_PATH:
+                    applyPlanPath(data);
                     break;
                 default:
                     break;
@@ -764,6 +769,32 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
             });
         } catch (Exception e) {
             Log.w(TAG, "task_event JSON 解析失败: " + json, e);
+        }
+    }
+
+    /** 规划器轨迹采样点（JSON：{id,n,p:[[x,y],...]}），世界坐标 ENU 米 */
+    private void applyPlanPath(String json) {
+        if (json == null || json.isEmpty()) return;
+        try {
+            JSONObject o = new JSONObject(json);
+            JSONArray arr = o.optJSONArray("p");
+            if (arr == null || arr.length() < 2) return;
+            int n = arr.length();
+            float[] xs = new float[n];
+            float[] ys = new float[n];
+            for (int i = 0; i < n; i++) {
+                JSONArray pt = arr.optJSONArray(i);
+                if (pt == null || pt.length() < 2) return;
+                xs[i] = (float) pt.optDouble(0);
+                ys[i] = (float) pt.optDouble(1);
+            }
+            final int id = o.optInt("id", 0);
+            main.post(() -> {
+                Listener current = listener;
+                if (current != null) current.onPlanPath(xs, ys, id);
+            });
+        } catch (Exception e) {
+            Log.w(TAG, "plan_path JSON 解析失败: " + json, e);
         }
     }
 

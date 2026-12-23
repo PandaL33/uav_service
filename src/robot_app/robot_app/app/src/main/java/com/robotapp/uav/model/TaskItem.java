@@ -1,5 +1,7 @@
 package com.robotapp.uav.model;
 
+import com.robotapp.uav.RobotConfig;
+
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
@@ -49,6 +51,8 @@ public class TaskItem {
     public String creator;
     public String createdAt;
     public boolean paused;
+    /** 平台下发任务：由平台控制执行与状态，App 仅只读展示 */
+    public boolean platform;
     public List<Point> points = new ArrayList<>();
 
     public int totalPoints() {
@@ -84,6 +88,10 @@ public class TaskItem {
             o.put("nextRun", nextRun);
             o.put("creator", creator);
             o.put("createdAt", createdAt);
+            if (platform) {
+                o.put("source", "platform");
+                o.put("platform", true);
+            }
             JSONArray ps = new JSONArray();
             for (Point p : points) {
                 JSONObject po = new JSONObject();
@@ -117,14 +125,30 @@ public class TaskItem {
         t.nextRun = o.optString("nextRun", "—");
         t.creator = o.optString("creator", "");
         t.createdAt = o.optString("createdAt", "");
+        t.platform = o.optBoolean("platform", false)
+                || "platform".equalsIgnoreCase(o.optString("source", ""));
         JSONArray ps = o.optJSONArray("points");
         if (ps != null) {
             for (int i = 0; i < ps.length(); i++) {
                 JSONObject po = ps.optJSONObject(i);
                 if (po == null) continue;
-                t.points.add(new Point(po.optString("name", ""), po.optBoolean("done"),
-                        (float) po.optDouble("x"), (float) po.optDouble("y"),
-                        (float) po.optDouble("height"), (float) po.optDouble("w", 0)));
+                String pname = po.optString("name", "");
+                if (pname.isEmpty()) pname = "航点" + (i + 1);
+                boolean hasHeight = po.has("height");
+                float x, y, height, w;
+                if (!hasHeight && po.has("z")) {
+                    // 兼容旧版平台任务投影：{x,y,z,d} 为 ENU 米，转换为 App 归一化 0~1
+                    x = (float) (po.optDouble("x") / (2.0 * RobotConfig.MAP_RANGE_M) + 0.5);
+                    y = (float) (po.optDouble("y") / (2.0 * RobotConfig.MAP_RANGE_M) + 0.5);
+                    height = (float) po.optDouble("z", 0);
+                    w = 0f;
+                } else {
+                    x = (float) po.optDouble("x");
+                    y = (float) po.optDouble("y");
+                    height = (float) po.optDouble("height");
+                    w = (float) po.optDouble("w", 0);
+                }
+                t.points.add(new Point(pname, po.optBoolean("done"), x, y, height, w));
             }
         }
         return t;

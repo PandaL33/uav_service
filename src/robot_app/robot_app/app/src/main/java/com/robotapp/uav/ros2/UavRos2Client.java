@@ -52,6 +52,10 @@ public interface UavRos2Client {
         /** /robot_app/map_img 栅格地图下发完成（MAP:IMG:<md5> 请求的 jpg 数据） */
         default void onMapImage(String md5, byte[] jpg) {
         }
+
+        /** /robot_app/plan_path 规划器 B 样条轨迹采样点（世界坐标 ENU 米，用于点云地图叠加） */
+        default void onPlanPath(float[] xs, float[] ys, int trajId) {
+        }
     }
 
     interface CommandCallback {
