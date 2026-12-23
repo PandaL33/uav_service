@@ -1,10 +1,49 @@
 import os
+import socket
 import sys
 
 from launch import LaunchDescription
 from launch_ros.actions import Node
 from launch.substitutions import LaunchConfiguration
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
+
+ROSBRIDGE_PORT = 9090
+
+
+def _port_in_use(port):
+    """检测本机 port 是否已被监听（先试连接，再试绑定）。"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(0.3)
+        if s.connect_ex(('127.0.0.1', port)) == 0:
+            return True
+    finally:
+        s.close()
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(('0.0.0.0', port))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
+
+
+def _launch_rosbridge_if_free(context):
+    """9090 未被占用才启动 rosbridge；已被 web_service 等占用则跳过。"""
+    if _port_in_use(ROSBRIDGE_PORT):
+        return [LogInfo(msg=f'[task_dispatcher] 端口 {ROSBRIDGE_PORT} 已被占用，跳过 rosbridge_websocket')]
+    return [Node(
+        package='rosbridge_server',
+        executable='rosbridge_websocket',
+        name='rosbridge_websocket',
+        output='screen',
+        parameters=[{
+            'port': ROSBRIDGE_PORT,
+            'address': '0.0.0.0',
+            'use_compression': False,
+        }],
+    )]
 
 # ---- 端点参数本地覆盖（凭证不进仓库） ----
 # 依次尝试：环境变量 UAV_ENDPOINT_CONFIG 指向的文件 > 仓内 endpoint.local.json（已 gitignore）
@@ -57,6 +96,11 @@ def generate_launch_description():
         ]
     )
     
+    # rosbridge WebSocket：按 9090 端口占用情况决定是否启动。
+    # 与 web_service（rkdrone_launch/web_service.py）互斥：两边都会检测端口，
+    # 先启动的一方拉起 rosbridge，另一方检测到已占用则跳过，避免双开冲突。
+    launch_rosbridge = OpaqueFunction(function=_launch_rosbridge_if_free)
+
     # 创建启动描述
     return LaunchDescription([
         # 声明启动参数（占位默认；真值放 endpoint.local.json，见文件头注释）
@@ -112,5 +156,6 @@ def generate_launch_description():
         ),
 
         # 添加节点
-        task_dispatcher_node
+        task_dispatcher_node,
+        launch_rosbridge
     ])

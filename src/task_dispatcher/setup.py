@@ -7,7 +7,7 @@ package_name = 'task_dispatcher'
 setup(
     name=package_name,
     version='0.0.1',
-    packages=[package_name],
+    packages=[package_name, package_name + '.robot_app'],
     data_files=[
         ('share/ament_index/resource_index/packages',
          ['resource/' + package_name]),
@@ -29,8 +29,10 @@ setup(
         (os.path.join('share', package_name, 'offline_sim', 'routes'),
          glob('task_dispatcher/offline_sim/routes/*.json')),
         (os.path.join('lib', package_name), glob('task_dispatcher/*.py')),
+        (os.path.join('lib', package_name, 'robot_app'),
+         glob('task_dispatcher/robot_app/*.py')),
     ],
-    install_requires=['setuptools', 'paho-mqtt', 'requests'], # 添加requests库依赖
+    install_requires=['setuptools', 'paho-mqtt', 'requests', 'open3d', 'numpy', 'pillow'], # 添加requests库依赖
     zip_safe=True,
     maintainer='Your Name',
     maintainer_email='you@example.com',

@@ -276,6 +276,14 @@ class TaskDispatcherNode(Node):
         )
         
         logger.info(f'已初始化远程控制节点，MQTT主题: {self.mqtt_topic}')
+
+        # 合入 robot_app_service：同一进程内创建 App 节点并经平台桥共享数据/权限
+        # （robot_app_interfaces 不可用时降级跳过，不影响 task_dispatcher 本身）
+        self.platform_bridge = None
+        self.robot_app_node = None
+        self.robot_app_executor = None
+        self.robot_app_thread = None
+        self._start_embedded_robot_app()
         
         # 启动MQTT连接线程
         self.mqtt_connected = False
@@ -332,7 +340,38 @@ class TaskDispatcherNode(Node):
         )
 
         logger.info('任务派发节点已启动')
-    
+
+    def _start_embedded_robot_app(self):
+        """创建 PlatformBridge 与嵌入式 RobotAppServiceNode，独立线程 MultiThreadedExecutor 运行。"""
+        try:
+            from rclpy.executors import MultiThreadedExecutor
+            from task_dispatcher.robot_app.robot_app_service_node import RobotAppServiceNode
+            from task_dispatcher.robot_app.platform_bridge import PlatformBridge
+        except Exception as e:
+            logger.warning(f'robot_app 合入模块不可用，跳过嵌入式 App 节点: {e}')
+            return
+        try:
+            self.platform_bridge = PlatformBridge()
+            self.platform_bridge.set_platform_busy_provider(
+                lambda: bool(getattr(self.cruise_uav_task_manager, 'is_executing', False)))
+            # 让平台任务管理器回调桥（任务落盘/地图归档/抢占）
+            self.cruise_uav_task_manager.platform_bridge = self.platform_bridge
+
+            self.robot_app_node = RobotAppServiceNode(platform_bridge=self.platform_bridge)
+            self.platform_bridge.attach_app_node(self.robot_app_node)
+
+            self.robot_app_executor = MultiThreadedExecutor(num_threads=4)
+            self.robot_app_executor.add_node(self.robot_app_node)
+            self.robot_app_thread = Thread(
+                target=self.robot_app_executor.spin, daemon=True, name='robot_app_spin')
+            self.robot_app_thread.start()
+            logger.info('已启动嵌入式 robot_app 节点（/robot_app/command）')
+        except Exception as e:
+            logger.error(f'启动嵌入式 robot_app 节点失败: {e}')
+            self.robot_app_node = None
+            self.robot_app_executor = None
+            self.robot_app_thread = None
+
     def connect_mqtt(self):
         """
         连接到MQTT代理
@@ -796,6 +835,18 @@ class TaskDispatcherNode(Node):
         if hasattr(self, 'gps_time_sync'):
             self.gps_time_sync.shutdown()
             self.gps_time_sync = None
+
+        # 关闭嵌入式 robot_app 节点
+        try:
+            if getattr(self, 'robot_app_executor', None) is not None:
+                self.robot_app_executor.shutdown()
+            if getattr(self, 'robot_app_node', None) is not None:
+                self.robot_app_node.destroy_node()
+        except Exception as e:
+            logger.warning(f'关闭嵌入式 robot_app 节点时出错: {e}')
+        self.robot_app_node = None
+        self.robot_app_executor = None
+        self.robot_app_thread = None
 
         logger.info('任务派发节点已关闭')
 

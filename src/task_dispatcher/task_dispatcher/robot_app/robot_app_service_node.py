@@ -1,0 +1,896 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""robot_app_service 主节点（RK3588 机载）。
+
+职责（替代 robot_app_bridge + uav_service task_dispatcher 的 App 链路）：
+- /robot_app/command 服务（robot_app_interfaces/srv/RobotCommand，TYPE:payload 格式）
+- 组装 PX4 遥测 / 飞控命令 / 航点执行 / 巡航任务 / 建图任务 / 点云发布 各模块
+- 周期发布 /robot_app/service_state
+
+指令协议（沿用并扩展 robot_app_bridge 协议）：
+  UAV:<payload>                       原样转发 /uav_command（TAKEOFF/GOTO 等由底层节点执行）
+  SERVICE:<unit>:<start|stop|restart|status>
+  ALGO:<algo_name>:<start|stop>       可选依赖 multi_algo_interfaces
+  MISSION:pause|resume|stop           悬停暂停 / 续航 / 停止任务（start 请用 TASK:EXEC）
+  POWER:on|off
+  MODE:manual|auto                    转发 /uav_command
+  TASKS:SAVE:<json> / TASKS:DEL:<id> / TASKS:LOAD   任务列表持久化 / 删除 / 读取，
+                                      数据源 <TASKS_DATA_DIR>/<点云MD5>/tasks.json（每张点云地图一份任务数组）
+  ESTOP                               急停：ESTOP -> /uav_command + 停任务 + 停规划
+  FLIGHT:<rtl|hover|land|continue>    即时飞控指令
+  MAP:START[:<地图名称>]|MAP:STOP|MAP:STATUS  建图任务
+  MAP:LIST                            地图列表查询（map.json 元信息，JSON 数组）
+  MAP:IMG:<md5>                       下发地图栅格图 jpg（base64 单帧 /robot_app/map_img）
+  TASK:EXEC:<json>                    执行巡航任务（points 为 ENU 米坐标）
+  TASK:STOP                           停止巡航任务
+  TASK:SAVE:<json>                    现场建任务保存：任务 JSON 写入 <TASKS_DATA_DIR>/<点云MD5>/task.json
+  WAYPT:ADD:<x>:<y>[:<z>]             添加航点（ENU 米）到点云对应航点列表，存 <WAYPOINT_DATA_DIR>/<点云MD5>/<点云MD5>.json
+  WAYPT:PRESETS                       获取返航预设点列表（JSON）
+  CLOUDS:DAYS                         采集数据日期树（扫描 <PCD_ARCHIVE_DIR>/<点云MD5>/pcd/{yyyy-MM}/{yyyy-MM-dd}）
+  CLOUDS:LIST[:yyyy-MM-dd]            采集数据点云列表（文件名/大小/时间，缺省为全部）
+  CLOUD:GET                           获取累计已采点云（/grid_map/occupancy_inflate/web_processed 逐帧累积），分块发布到 /robot_app/grid_pcd
+  CLOUD:FILE:GET:<日期/文件名>         下发归档点云文件 1.5m 体素降采样数据，分块发布到 /robot_app/cloud_file
+  CLOUD:DEL:<日期/文件名>              删除机载归档点云文件（删除后自动清理空的日/月目录）
+  NAV:GOTO:x,y,z[,d]                  手动指点飞行：启动 ego_planner.service 并向 /goal_pose_3d
+                                      持续推送目标点（复用 GoalExecutor），到达后停规划交回
+                                      控制权并停止 ego_planner，结果经 /robot_app/task_event 上报
+"""
+
+import hashlib
+import json
+import logging
+import os
+import re
+import subprocess
+import threading
+import time
+
+from pathlib import Path
+
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.qos_event import PublisherEventCallbacks, SubscriptionEventCallbacks
+from std_msgs.msg import String
+
+from robot_app_interfaces.srv import RobotCommand
+
+try:
+    from multi_algo_interfaces.srv import AlgoControl
+except ImportError:  # 未安装算法接口包时仅禁用 ALGO:* 指令
+    AlgoControl = None
+
+from . import config
+from . import cloud_catalog
+from .cruise_manager import CruiseManager
+from .flight_command import FlightCommand
+from .goal_executor import GoalExecutor
+from .grid_pcd_cache import GridPcdCache
+from .instant_flight import InstantFlightController
+from .map_manager import MapManager
+from .mapping_manager import MappingManager
+from .pcd_publisher import PcdPublisher
+from .px4_telemetry import Px4Telemetry
+from .systemd_utils import is_active, systemctl
+from .task_event import TaskEvent, TaskEventPublisher
+
+
+def disable_default_qos_event_callbacks(node):
+    """去掉 rclpy 给每个发布/订阅默认注册的 QoS 事件处理器。
+
+    这些处理器只用于打印“对端 QoS 不兼容”告警，却会让 executor 每轮都多遍历
+    一批 QoSEventHandler waitable；调用方显式传入 event_callbacks 时保持原样。
+    """
+    def wrap(method_name, factory):
+        original = getattr(node, method_name)
+
+        def wrapper(*args, **kwargs):
+            if kwargs.get('event_callbacks') is None:
+                kwargs['event_callbacks'] = factory()
+            return original(*args, **kwargs)
+
+        setattr(node, method_name, wrapper)
+
+    wrap('create_subscription',
+         lambda: SubscriptionEventCallbacks(use_default_callbacks=False))
+    wrap('create_publisher',
+         lambda: PublisherEventCallbacks(use_default_callbacks=False))
+
+
+class RobotAppServiceNode(Node):
+
+    def __init__(self, platform_bridge=None):
+        super().__init__('robot_app_service')
+        # 必须在任何发布/订阅创建之前关闭默认 QoS 事件回调
+        disable_default_qos_event_callbacks(self)
+        # 平台桥（合入 task_dispatcher 后由主节点注入；独立运行时为 None）
+        self.platform_bridge = platform_bridge
+
+        # ---------------- 模块组装 ----------------
+        self.telemetry = Px4Telemetry(self)
+        self.events = TaskEventPublisher(self)
+        self.fc = FlightCommand(self)
+        self.goal_executor = GoalExecutor(self, self.fc, self.telemetry, self.events)
+        self.cruise = CruiseManager(self, self.fc, self.telemetry, self.goal_executor,
+                                    self.events)
+        self.instant = InstantFlightController(
+            self, self.fc, self.telemetry, self.goal_executor, self.events, self.cruise)
+        self.cruise.set_instant(self.instant)
+        self.pcd = PcdPublisher(self)
+        self.map_manager = MapManager()
+        self.mapping = MappingManager(self, self.telemetry, self.events, self.pcd,
+                                      self.map_manager)
+        self.grid_pcd = GridPcdCache(self)
+
+        # 启动后若机载已有历史点云地图则发布一次（TRANSIENT_LOCAL 保证 App 晚连接也能收全）
+        threading.Thread(target=self._startup_publish_pcd, daemon=True).start()
+
+        # ---------------- App 链路 ----------------
+        self.uav_command_pub = self.create_publisher(String, '/uav_command', 10)
+        self.state_pub = self.create_publisher(String, '/robot_app/service_state', 10)
+
+        self.algo_client = None
+        if AlgoControl is not None:
+            self.algo_client = self.create_client(AlgoControl, '/algo_control')
+
+        cb_group = ReentrantCallbackGroup()
+        self.service = self.create_service(
+            RobotCommand, '/robot_app/command', self.handle_command,
+            callback_group=cb_group)
+        self.timer = self.create_timer(2.0, self.publish_service_state)
+
+        self.get_logger().info('robot_app_service 已启动，等待遥控器指令')
+
+    # ================================================================ 命令接入
+    def handle_command(self, request, response):
+        raw = (request.command or '').strip()
+        self.get_logger().info(f'收到遥控器指令: {raw}')
+        if not raw:
+            response.success = False
+            response.message = '空指令'
+            return response
+
+        parts = raw.split(':')
+        kind = parts[0].upper()
+        # 权限/冲突守卫：平台任务执行期间拒绝 App 的飞控/任务/建图类指令
+        if self.platform_bridge is not None:
+            allowed, reason = self.platform_bridge.check_app_command(raw)
+            if not allowed:
+                self.get_logger().warning(f'App 指令被拒绝: {raw} -> {reason}')
+                response.success = False
+                response.message = reason
+                return response
+        try:
+            if kind == 'PLATFORM':
+                response.success, response.message = self._handle_platform(parts)
+            elif kind == 'UAV':
+                payload = raw[len('UAV:'):]
+                if payload.strip().upper() == 'PCD_REFRESH':
+                    self._request_pcd_refresh()
+                    response.success = True
+                    response.message = '已请求重发点云地图'
+                else:
+                    self.uav_command_pub.publish(String(data=payload))
+                    response.success = True
+                    response.message = '已转发 /uav_command: ' + payload
+            elif kind == 'POWER':
+                response.success, response.message = self._handle_power(parts)
+            elif kind == 'MODE':
+                response.success, response.message = self._handle_mode(parts)
+            elif kind == 'TASKS':
+                response.success, response.message = self._handle_tasks(parts, raw)
+            elif kind == 'FLIGHT':
+                response.success, response.message = self._handle_flight(parts)
+            elif kind == 'MAP':
+                response.success, response.message = self._handle_map(parts, raw)
+            elif kind == 'TASK':
+                response.success, response.message = self._handle_task(parts, raw)
+            elif kind == 'WAYPT':
+                response.success, response.message = self._handle_waypoint(parts)
+            elif kind == 'CLOUDS':
+                response.success, response.message = self._handle_clouds(parts)
+            elif kind == 'CLOUD':
+                response.success, response.message = self._handle_cloud_get(parts)
+            elif kind == 'NAV':
+                response.success, response.message = self._handle_nav_goto(parts, raw)
+            elif kind == 'ESTOP':
+                response.success, response.message = self._handle_estop()
+            else:
+                response.success = False
+                response.message = '未知指令类型: ' + kind
+        except Exception as exc:  # 服务必须保证不中断
+            self.get_logger().error(f'处理指令失败 {raw}: {exc}')
+            response.success = False
+            response.message = str(exc)
+        return response
+
+    # ------------------------------------------------------------ 平台数据同步
+    def _handle_platform(self, parts):
+        """PLATFORM:<SYNC|TASKS|STATUS>：查看/刷新由 task_dispatcher 从平台同步的数据。"""
+        if self.platform_bridge is None:
+            return False, '平台桥未启用（未合入 task_dispatcher）'
+        action = parts[1].upper() if len(parts) > 1 else 'STATUS'
+        if action == 'SYNC':
+            n = self.platform_bridge.sync_platform_tasks()
+            st = self.platform_bridge.status()
+            st['synced_tasks'] = n
+            return True, json.dumps(st, ensure_ascii=False)
+        if action == 'TASKS':
+            return True, json.dumps(self.platform_bridge.list_platform_tasks(),
+                                    ensure_ascii=False)
+        if action == 'MAPS':
+            return True, json.dumps(self.platform_bridge.list_platform_maps(),
+                                    ensure_ascii=False)
+        if action == 'STATUS':
+            return True, json.dumps(self.platform_bridge.status(), ensure_ascii=False)
+        return False, '未知 PLATFORM 指令: ' + action
+
+    # ------------------------------------------------------------ 航点存储
+    def _handle_waypoint(self, parts):
+        action = parts[1].upper() if len(parts) > 1 else ''
+
+        if action == 'PRESETS':
+            # 预设返航点（机载固定配置，App 端不可删除，标记 preset=True）
+            presets = [dict(p, preset=True) for p in config.RTL_PRESET_POINTS]
+            md5 = self._pcd_md5()
+            if md5:
+                path = self._waypoint_path(md5)
+                self._migrate_legacy_waypoints(path)
+                if path.exists():
+                    try:
+                        data = json.loads(path.read_text(encoding='utf-8'))
+                        saved = data.get('waypoints')
+                        if isinstance(saved, list):
+                            saved = sorted([w for w in saved if isinstance(w, dict)],
+                                           key=lambda w: w.get('ts', 0))
+                            for i, w in enumerate(saved, 1):
+                                presets.append({'name': f'A{i}',
+                                                'x': float(w.get('x', 0.0)),
+                                                'y': float(w.get('y', 0.0)),
+                                                'z': float(w.get('z', 30.0))})
+                    except Exception as exc:
+                        self.get_logger().warning(f'读取已标注航点失败: {exc}')
+            presets_json = json.dumps(presets, ensure_ascii=False)
+            self.get_logger().info(f'返回已标注航点列表: {presets_json}')
+            return True, presets_json
+        if action == 'DEL':
+            # WAYPT:DEL:<序号>：删除第 n 个已标注航点（按 ts 升序，与 App 端 A1..An 对应）
+            if len(parts) < 3:
+                return False, '格式应为 WAYPT:DEL:<序号>'
+            try:
+                idx = int(parts[2])
+            except ValueError:
+                return False, '序号解析失败'
+            if idx < 1:
+                return False, '序号应从 1 开始'
+            md5 = self._pcd_md5()
+            if not md5:
+                return False, '点云文件不存在: ' + config.PCD_FILE_PATH
+            path = self._waypoint_path(md5)
+            self._migrate_legacy_waypoints(path)
+            if not path.exists():
+                return False, '无已标注航点'
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except Exception as exc:
+                return False, f'读取航点文件失败: {exc}'
+            wps = data.get('waypoints')
+            if not isinstance(wps, list):
+                wps = []
+            wps = sorted([w for w in wps if isinstance(w, dict)],
+                         key=lambda w: w.get('ts', 0))
+            if idx > len(wps):
+                return False, f'序号超出范围（当前共 {len(wps)} 个）'
+            removed = wps.pop(idx - 1)
+            data['waypoints'] = wps
+            data['updated_ts'] = int(time.time() * 1000)
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                            encoding='utf-8')
+            self.get_logger().info(
+                f'航点已删除: A{idx} ({removed.get("x", 0):.2f}, '
+                f'{removed.get("y", 0):.2f})，剩余 {len(wps)} 个')
+            return True, f'已删除航点 A{idx}，剩余 {len(wps)} 个'
+        if len(parts) < 4 or action != 'ADD':
+            return False, '格式应为 WAYPT:ADD:<x>:<y>[:<z>]、WAYPT:DEL:<序号> 或 WAYPT:PRESETS'
+        try:
+            x, y = float(parts[2]), float(parts[3])
+            z = float(parts[4]) if len(parts) > 4 and parts[4] else 30.0
+        except ValueError:
+            return False, '航点坐标解析失败'
+        md5 = self._pcd_md5()
+        if not md5:
+            return False, '点云文件不存在: ' + config.PCD_FILE_PATH
+        path = self._waypoint_path(md5)
+        self._migrate_legacy_waypoints(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {'map_md5': md5, 'waypoints': []}
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except Exception:
+                pass  # 文件损坏时重建
+        wps = data.get('waypoints')
+        if not isinstance(wps, list):
+            wps = []
+        wps.append({'x': x, 'y': y, 'z': z, 'ts': int(time.time() * 1000)})
+        data['waypoints'] = wps
+        data['updated_ts'] = int(time.time() * 1000)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        self.get_logger().info(f'航点已添加: ({x:.2f}, {y:.2f}, {z:.1f}) -> {path} 共{len(wps)}个')
+        return True, f'航点已添加 ({x:.2f},{y:.2f},{z:.1f})，当前共{len(wps)}个'
+
+    def _pcd_md5(self):
+        p = Path(config.PCD_FILE_PATH)
+        if not p.exists():
+            return None
+        h = hashlib.md5()
+        with p.open('rb') as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b''):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def _waypoint_path(self, md5):
+        """已标注航点文件：/home/cat/robot_app_data/<点云MD5>/<点云MD5>.json"""
+        return Path(config.WAYPOINT_DATA_DIR) / md5 / (md5 + '.json')
+
+    def _archive_dir(self):
+        """采集数据归档目录：<PCD_ARCHIVE_DIR>/<点云MD5>/pcd；点云不存在时返回 None。"""
+        md5 = self._pcd_md5()
+        return None if not md5 else Path(config.PCD_ARCHIVE_DIR) / md5 / 'pcd'
+
+    def _migrate_legacy_waypoints(self, path):
+        """一次性迁移：旧版航点文件（<旧data目录>/<md5>.json）搬到新版子目录结构"""
+        if path.exists():
+            return
+        legacy = Path('/home/cat/robot_app_service/data') / (path.stem + '.json')
+        if not legacy.exists():
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(legacy.read_text(encoding='utf-8'), encoding='utf-8')
+            self.get_logger().info(f'已迁移历史航点文件 {legacy} -> {path}')
+        except Exception as exc:
+            self.get_logger().warning(f'迁移历史航点失败: {exc}')
+    # ------------------------------------------------------------ 采集数据（点云目录）
+    def _handle_clouds(self, parts):
+        """采集数据页数据源：日期树与点云文件列表（直接扫描归档目录）。"""
+        action = parts[1].upper() if len(parts) > 1 else 'DAYS'
+        date = parts[2].strip() if len(parts) > 2 else ''
+        if action == 'DAYS':
+            root = self._archive_dir()
+            months = cloud_catalog.scan_tree(str(root)) if root else []
+            payload = {
+                'root': str(root) if root else '',
+                'total': sum(m['count'] for m in months),
+                'tree': months,
+            }
+            self.get_logger().info(
+                f'采集数据日期树: {payload["total"]} 个点云 / {len(months)} 个月')
+            return True, json.dumps(payload, ensure_ascii=False)
+        if action == 'LIST':
+            if date and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
+                return False, '日期格式应为 yyyy-MM-dd'
+            root = self._archive_dir()
+            files = cloud_catalog.list_files(str(root), date or None) if root else []
+            self.get_logger().info(f'采集数据列表({date or "全部"}): {len(files)} 个文件')
+            return True, json.dumps(files, ensure_ascii=False)
+        return False, '格式应为 CLOUDS:DAYS 或 CLOUDS:LIST[:yyyy-MM-dd]'
+
+    # ------------------------------------------------------------ 已采点云（grid_map）
+    def _handle_cloud_get(self, parts):
+        """CLOUD:GET：把累计已采点云分块发布到 /robot_app/grid_pcd。
+        CLOUD:FILE:GET:<日期/文件名>：把归档点云文件按 1.5m 体素降采样分块发布到 /robot_app/cloud_file。"""
+        if len(parts) >= 3 and parts[1].upper() == 'FILE':
+            return self._handle_cloud_file(parts)
+        if len(parts) >= 2 and parts[1].upper() == 'DEL':
+            return self._handle_cloud_del(parts)
+        if len(parts) < 2 or parts[1].upper() != 'GET':
+            return False, '格式应为 CLOUD:GET'
+        # 尚未缓存时短暂等待首帧（采集链路持续发布，正常 1 帧内即可命中）
+        if not self.grid_pcd.has_data() and self.grid_pcd.publisher_count() > 0:
+            self.grid_pcd.wait_for_data(2.0)
+        if not self.grid_pcd.has_data():
+            reason = self.grid_pcd.diagnose()
+            self.get_logger().warning(
+                f'已采点云请求失败: {reason} | {self.grid_pcd.stats()}')
+            return False, '暂无已采点云数据：' + reason
+        threading.Thread(target=self._publish_grid_pcd, daemon=True).start()
+        return True, f'已请求发布已采点云（累计 {self.grid_pcd.stats()["cached"]} 点）'
+
+    def _publish_grid_pcd(self):
+        try:
+            self.grid_pcd.publish_cached()
+        except Exception as e:
+            self.get_logger().error(f'已采点云发布失败: {e}')
+
+    def _resolve_archive_file(self, rel):
+        """解析归档点云文件相对路径，返回 (path, err)。
+
+        归档目录为 月/日 两级（<yyyy-MM>/<yyyy-MM-dd>），App 端 id 仅有 日/文件名，
+        首段为 yyyy-MM-dd 时自动补月目录（rel 已带月目录时保持不变）；
+        含防目录穿越校验，非法/不存在时 err 非空。
+        """
+        root = self._archive_dir()
+        if not root:
+            return None, '点云归档目录不可用（3dmap.pcd 不存在）'
+        cand = root / rel
+        if not cand.is_file() and len(rel) >= 10 and rel[4] == '-' and rel[7] == '-':
+            cand = root / rel[:7] / rel
+        path = cand.resolve()
+        try:
+            path.relative_to(root.resolve())  # 防目录穿越
+        except ValueError:
+            return None, '非法路径: ' + rel
+        if path.suffix.lower() != '.pcd' or not path.is_file():
+            return None, '点云文件不存在: ' + rel
+        return path, ''
+
+    def _handle_cloud_file(self, parts):
+        """CLOUD:FILE:GET:<日期/文件名>：下发归档点云文件的 1.5m 体素降采样数据。"""
+        rel = ':'.join(parts[3:]).strip().strip('/') if len(parts) > 3 else ''
+        if not rel:
+            return False, '格式应为 CLOUD:FILE:GET:<日期目录/文件名>'
+        path, err = self._resolve_archive_file(rel)
+        if err:
+            return False, err
+        threading.Thread(target=self._publish_cloud_file, args=(str(path),), daemon=True).start()
+        return True, '开始下发点云文件: ' + rel
+
+    def _handle_cloud_del(self, parts):
+        """CLOUD:DEL:<日期/文件名>：删除机载归档点云文件，并清理删除后变空的日/月目录。"""
+        rel = ':'.join(parts[2:]).strip().strip('/') if len(parts) > 2 else ''
+        if not rel:
+            return False, '格式应为 CLOUD:DEL:<日期目录/文件名>'
+        path, err = self._resolve_archive_file(rel)
+        if err:
+            return False, err
+        try:
+            path.unlink()
+            # 日/月目录空了就一并移除（rmdir 仅空目录成功，失败即停）
+            for d in (path.parent, path.parent.parent):
+                try:
+                    d.rmdir()
+                except OSError:
+                    break
+        except Exception as e:
+            self.get_logger().error(f'点云文件删除失败 {path}: {e}')
+            return False, '删除失败: ' + str(e)
+        self.get_logger().info(f'点云文件已删除: {path}')
+        return True, '已删除: ' + rel
+
+    def _publish_cloud_file(self, path):
+        try:
+            n = self.pcd.publish_pcd_file(path)
+            if n == -1:
+                self.get_logger().warning('上一轮点云文件下发未结束，忽略本次请求')
+            elif n == 0:
+                self.get_logger().warning('点云文件下发失败或为空: ' + path)
+        except Exception as e:
+            self.get_logger().error(f'点云文件发布失败: {e}')
+
+    # ------------------------------------------------------------ 服务/电源
+    def _handle_service(self, parts):
+        if len(parts) < 3:
+            return False, '格式应为 SERVICE:<unit>:<start|stop|restart|status>'
+        unit, action = parts[1], parts[2].lower()
+        if action == 'status':
+            active = is_active(unit)
+            return True, ('运行中' if active else '已停止')
+        ok, msg = systemctl(action, unit)
+        return ok, msg
+
+    def _handle_power(self, parts):
+        if len(parts) < 2 or parts[1].lower() not in ('on', 'off'):
+            return False, '格式应为 POWER:<on|off>'
+        action = 'start' if parts[1].lower() == 'on' else 'stop'
+        results = []
+        for unit in config.SERVICE_UNITS:
+            ok, msg = systemctl(action, unit)
+            results.append('%s:%s' % (unit, 'ok' if ok else msg))
+        return True, '; '.join(results)
+
+    def _handle_algo(self, parts):
+        if len(parts) < 3:
+            return False, '格式应为 ALGO:<algo_name>:<start|stop>'
+        if self.algo_client is None:
+            return False, '未安装 multi_algo_interfaces，无法调用 /algo_control'
+        algo_name, action = parts[1], parts[2].lower()
+        if not self.algo_client.wait_for_service(timeout_sec=1.0):
+            return False, '/algo_control 服务不可用'
+        request = AlgoControl.Request()
+        request.algo_name = algo_name
+        request.action = action
+        future = self.algo_client.call_async(request)
+        deadline = time.time() + 2.0
+        while not future.done() and time.time() < deadline:
+            time.sleep(0.05)
+        if not future.done():
+            return False, '/algo_control 调用超时'
+        result = future.result()
+        return bool(result.success), result.message
+
+    # ------------------------------------------------------------ 任务/飞控
+    def _handle_mission(self, parts):
+        if len(parts) < 2:
+            return False, '格式应为 MISSION:<pause|resume|stop>（start 请用 TASK:EXEC）'
+        action = parts[1].lower()
+        if action == 'start':
+            return False, 'MISSION:start 已废弃，请使用 TASK:EXEC:<json> 下发任务'
+        if action == 'pause':
+            result = self.instant.process('HOVER', action_id='mission_pause')
+        elif action == 'resume':
+            result = self.instant.process('CONTINUE', action_id='mission_resume')
+        elif action == 'stop':
+            aborted = self.cruise.stop()
+            result = {'accepted': aborted is not None,
+                      'reason': '已停止' if aborted is not None else '无在执行任务'}
+        else:
+            return False, '未知 MISSION 指令: ' + action
+        return result['accepted'], result['reason']
+
+    # ------------------------------------------------------------ 手动指点飞行
+    def _handle_nav_goto(self, parts, raw):
+        """NAV:GOTO:x,y,z[,d]：手动指点飞行（x/y/z 为 ENU 米坐标，d 为偏航角）。
+
+        与巡航任务执行同链路：切位置模式 → 启动 ego_planner.service →
+        GoalExecutor 向 /goal_pose_3d 持续推送目标点并判定到达/受阻 →
+        停规划交回控制权 → 停止 ego_planner。异步线程执行，结果经
+        /robot_app/task_event 上报（taskId=manual_goto）。"""
+        if len(parts) < 2 or parts[1].upper() != 'GOTO':
+            return False, '未知 NAV 指令'
+        if self.cruise.is_executing:
+            return False, '任务执行中，暂不接受指点飞行'
+        if self.mapping.is_running():
+            return False, '建图任务执行中，暂不接受指点飞行'
+        payload = raw.split(':', 2)[2] if raw.count(':') >= 2 else ''
+        try:
+            coords = [float(v.strip()) for v in payload.split(',') if v.strip()]
+        except ValueError:
+            return False, 'GOTO 参数应为 x,y,z[,d] 逗号分隔数值'
+        if len(coords) < 3:
+            return False, 'GOTO 参数应为 x,y,z[,d]'
+        pos = {'x': coords[0], 'y': coords[1], 'z': abs(coords[2]),
+               'd': coords[3] if len(coords) > 3 else 0.0}
+        threading.Thread(target=self._run_manual_goto, args=(pos,), daemon=True).start()
+        return True, '指点飞行已受理：({:.1f}, {:.1f}, {:.1f})'.format(
+            pos['x'], pos['y'], pos['z'])
+
+    def _run_manual_goto(self, pos):
+        """指点飞行执行体（任务线程）：与 cruise_manager._run 同样的启停流程。"""
+        task_id = 'manual_goto'
+        log = self.get_logger()
+        try:
+            self.fc.engage_position_mode()
+            log.info('启动ego_planner.service服务...')
+            subprocess.run(['sudo', 'systemctl', 'start', config.UNIT_EGO_PLANNER],
+                           timeout=120)
+            self.goal_executor.set_stop_action(False)
+            result = self.goal_executor.walk_to_pos_3d(pos, task_id=task_id)
+            if result.get('success', False):
+                self.events.publish(task_id, TaskEvent.COMPLETED, progress=100,
+                                    message='指点飞行已到达目标点')
+                log.info('指点飞行已到达: ({x}, {y}, {z})'.format(**pos))
+            else:
+                msg = result.get('message', '未知原因')
+                self.events.publish(task_id, TaskEvent.ABORTED,
+                                    message='指点飞行失败: ' + msg)
+                log.warning('指点飞行失败: ' + msg)
+        except Exception as exc:
+            log.error('指点飞行执行异常: ' + str(exc))
+            self.events.publish(task_id, TaskEvent.ABORTED,
+                                message='指点飞行异常: ' + str(exc))
+        finally:
+            self.fc.publish_stop_planning()
+            try:
+                subprocess.Popen(['sudo', 'systemctl', 'stop', config.UNIT_EGO_PLANNER])
+            except Exception:
+                pass
+
+    def _handle_flight(self, parts):
+        if len(parts) < 2:
+            return False, '格式应为 FLIGHT:<rtl|hover|land|continue>'
+        result = self.instant.process(parts[1], action_id=f'flight_{int(time.time())}')
+        return result['accepted'], result['reason']
+
+    def _handle_task(self, parts, raw):
+        sub = parts[1].upper() if len(parts) > 1 else ''
+        if sub == 'EXEC':
+            payload = raw.split(':', 2)[2] if raw.count(':') >= 2 else ''
+            try:
+                task_data = json.loads(payload) if payload else {}
+            except json.JSONDecodeError as e:
+                return False, f'任务 JSON 解析失败: {e}'
+            task_id = str(task_data.get('taskId') or f'task_{int(time.time())}')
+            ok = self.cruise.execute(task_id, task_data)
+            return (True, f'任务 {task_id} 已开始执行') if ok else \
+                (False, f'任务 {task_id} 未受理（无航点或已有任务在执行）')
+        if sub == 'STOP':
+            aborted = self.cruise.stop()
+            return (True, f'已停止任务 {aborted}') if aborted else \
+                (False, '无在执行任务')
+        if sub == 'SAVE':
+            return self._handle_task_save(raw)
+        return False, '未知 TASK 指令: ' + sub
+
+    # ------------------------------------------------------------ 现场建任务保存
+    def _handle_task_save(self, raw):
+        """TASK:SAVE:<json>：任务 JSON 按点云 MD5 存入 <TASKS_DATA_DIR>/<md5>/task.json（覆盖为最新任务）。"""
+        payload = raw.split(':', 2)[2] if raw.count(':') >= 2 else ''
+        try:
+            task_data = json.loads(payload) if payload else {}
+        except json.JSONDecodeError as e:
+            return False, f'任务 JSON 解析失败: {e}'
+        md5 = self._pcd_md5()
+        if not md5:
+            return False, '点云文件不存在: ' + config.PCD_FILE_PATH
+        task_data['map_md5'] = md5
+        task_data['saved_ts'] = int(time.time() * 1000)
+        path = self._task_file_path(md5)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(task_data, ensure_ascii=False, indent=2),
+                        encoding='utf-8')
+        self.get_logger().info(f'现场建任务已保存: {path} '
+                               f'({len(task_data.get("points", []))} 个航点)')
+        return True, f'已保存 {path}'
+
+    def _handle_map(self, parts, raw=None):
+        sub = parts[1].upper() if len(parts) > 1 else ''
+        if sub == 'START':
+            name = ''
+            if raw is not None and raw.count(':') >= 2:
+                name = raw.split(':', 2)[2].strip()
+            task_id = f'map_{int(time.time())}'
+            ok = self.mapping.start(task_id, name or None)
+            if ok:
+                # 新一次采集任务从空缓存开始，避免「已采点云」混入上一次建图的数据
+                self.grid_pcd.clear()
+            return (True, f'建图任务 {task_id} 已开始，等待起飞') if ok else \
+                (False, '建图任务未受理（已有任务在执行）')
+        if sub == 'STOP':
+            aborted = self.mapping.stop()
+            return (True, f'已停止建图任务 {aborted}') if aborted else \
+                (False, '无在建图任务')
+        if sub == 'STATUS':
+            return True, '建图任务执行中' if self.mapping.is_running() else '空闲'
+        if sub == 'LIST':
+            try:
+                maps = self.map_manager.list_maps()
+            except Exception as e:
+                return False, '地图列表读取失败: ' + str(e)
+            self.get_logger().info(f'返回地图列表: {len(maps)} 张')
+            return True, json.dumps(maps, ensure_ascii=False)
+        if sub == 'IMG':
+            return self._handle_map_img(parts)
+        if sub == 'FILE' and len(parts) > 2 and parts[2].upper() == 'GET':
+            return self._handle_map_file_get(':'.join(parts[3:]).strip())
+        if sub == 'SET' and len(parts) > 2 and parts[2].upper() == 'DEFAULT':
+            return self._handle_map_set_default(':'.join(parts[3:]).strip())
+        if sub == 'DEL':
+            return self._handle_map_del(':'.join(parts[2:]).strip())
+        return False, '未知 MAP 指令: ' + sub
+
+    def _get_map_record(self, md5v):
+        if not re.fullmatch(r'[0-9a-f]{32}', md5v.lower()):
+            return None, '格式应为 32位md5'
+        record = self.map_manager.get_map(md5v.lower()) if self.map_manager else None
+        if record is None:
+            return None, '未找到地图: ' + md5v
+        path = record.get('pcd_path', '')
+        if not path or not os.path.isfile(path):
+            return None, '地图点云文件不存在: ' + (path or md5v)
+        return record, ''
+
+    def _handle_map_file_get(self, md5v):
+        """MAP:FILE:GET:<md5>：下发归档地图点云的 1.5m 体素降采样数据到 /robot_app/cloud_file。"""
+        record, err = self._get_map_record(md5v)
+        if err:
+            return False, err
+        threading.Thread(target=self._publish_cloud_file,
+                         args=(record['pcd_path'],), daemon=True).start()
+        return True, '开始下发地图点云: ' + record.get('name', md5v)
+
+    def _handle_map_set_default(self, md5v):
+        """MAP:SET:DEFAULT:<md5>：归档地图 pcd 覆盖默认点云文件，并在 map.json 标记 default。"""
+        import shutil
+        record, err = self._get_map_record(md5v)
+        if err:
+            return False, err
+        try:
+            os.makedirs(os.path.dirname(config.PCD_FILE_PATH), exist_ok=True)
+            shutil.copyfile(record['pcd_path'], config.PCD_FILE_PATH)
+        except Exception as e:
+            self.get_logger().error(f'默认点云文件覆盖失败: {e}')
+            return False, '默认点云覆盖失败: ' + str(e)
+        ok, msg = self.map_manager.set_default(record['md5'])
+        if not ok:
+            return False, msg
+        self.get_logger().info(f'默认地图已切换为 {record.get("name", md5v)}（{record["md5"]}）')
+        return True, '已设为默认地图: ' + record.get('name', md5v)
+
+    def _handle_map_del(self, md5v):
+        """MAP:DEL:<md5>：删除地图归档（map.json 条目 + <MAP_DATA_DIR>/<md5>/ 整个文件夹）。"""
+        md5v = md5v.strip().lower()
+        if not re.fullmatch(r'[0-9a-f]{32}', md5v):
+            return False, '格式应为 MAP:DEL:<32位md5>'
+        record = self.map_manager.get_map(md5v) if self.map_manager else None
+        if record is None:
+            return False, '未找到地图: ' + md5v
+        ok, msg = self.map_manager.delete_map(md5v)
+        if not ok:
+            return False, msg
+        self.get_logger().info(f'地图已删除: {record.get("name", md5v)}（{md5v}）')
+        return True, '已删除地图: ' + record.get('name', md5v)
+
+    def _handle_map_img(self, parts):
+        """MAP:IMG:<md5>：下发地图栅格图 jpg（base64 单帧 JSON 到 /robot_app/map_img）。"""
+        md5v = parts[2].strip().lower() if len(parts) > 2 else ''
+        if not re.fullmatch(r'[0-9a-f]{32}', md5v):
+            return False, '格式应为 MAP:IMG:<32位md5>'
+        path = Path(config.MAP_DATA_DIR) / md5v / (md5v + '.jpg')
+        if not path.is_file():
+            return False, '栅格地图不存在: ' + str(path)
+        threading.Thread(target=self.pcd.publish_map_image,
+                         args=(md5v, str(path)), daemon=True).start()
+        return True, '开始下发栅格地图: ' + md5v
+
+    def _handle_estop(self):
+        self.uav_command_pub.publish(String(data='ESTOP'))
+        self.cruise.stop()
+        self.mapping.stop()
+        self.fc.publish_stop_planning()
+        self.events.publish('estop', TaskEvent.CANCELED, message='急停触发')
+        return True, '已发送急停并终止任务'
+
+    # ------------------------------------------------------------ 任务持久化
+    def _task_file_path(self, md5):
+        """执行用任务文件：<TASKS_DATA_DIR>/<点云MD5>/task.json（单任务对象，
+        由 TASK:SAVE 写入、执行侧读取，格式不变）"""
+        return Path(config.TASKS_DATA_DIR) / md5 / 'task.json'
+
+    def _task_list_path(self, md5):
+        """任务列表数据源文件：<TASKS_DATA_DIR>/<点云MD5>/tasks.json（每张点云地图一份任务数组）"""
+        return Path(config.TASKS_DATA_DIR) / md5 / 'tasks.json'
+
+    @staticmethod
+    def _load_task_list(path):
+        """读取任务数组；兼容旧版单任务对象格式（自动包装为数组）。"""
+        if not path.exists():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except Exception:
+            return []
+        if isinstance(data, list):
+            return [t for t in data if isinstance(t, dict)]
+        if isinstance(data, dict) and data:
+            return [data]
+        return []
+
+    def _handle_tasks(self, parts, raw):
+        """任务列表持久化（数据源 <TASKS_DATA_DIR>/<点云MD5>/tasks.json，任务数组，支持多任务）：
+        TASKS:SAVE:<json> 按 id 追加/替换（不覆盖其他任务）；TASKS:DEL:<id> 删除指定任务
+        （若与执行用 task.json 同 id 则一并删除）；TASKS:LOAD 返回任务数组。"""
+        sub = parts[1].upper() if len(parts) > 1 else ''
+        if sub == 'SAVE':
+            payload = raw.split(':', 2)[2] if raw.count(':') >= 2 else ''
+            data = json.loads(payload) if payload else {}
+            md5 = self._pcd_md5()
+            if not md5:
+                return False, '点云文件不存在: ' + config.PCD_FILE_PATH
+            data['map_md5'] = md5
+            path = self._task_list_path(md5)
+            tasks = self._load_task_list(path)
+            tid = str(data.get('id', ''))
+            tasks = [t for t in tasks if str(t.get('id')) != tid]
+            tasks.insert(0, data)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = str(path) + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(tasks, f, ensure_ascii=False)
+            os.replace(tmp, path)
+            return True, '已保存任务 %s（共 %d 个）-> %s' % (data.get('id'), len(tasks), path)
+        if sub == 'DEL':
+            tid = raw.split(':', 2)[2].strip() if raw.count(':') >= 2 else ''
+            if not tid:
+                return False, '缺少任务 ID'
+            md5 = self._pcd_md5()
+            if not md5:
+                return False, '点云文件不存在: ' + config.PCD_FILE_PATH
+            path = self._task_list_path(md5)
+            tasks = self._load_task_list(path)
+            rest = [t for t in tasks if str(t.get('id')) != tid]
+            if len(rest) == len(tasks):
+                return False, '任务不存在: ' + tid
+            if rest:
+                tmp = str(path) + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump(rest, f, ensure_ascii=False)
+                os.replace(tmp, path)
+            elif path.exists():
+                os.remove(path)
+            # 被删任务恰为执行用 task.json 时同步删除，避免已删任务仍可被执行
+            exec_path = self._task_file_path(md5)
+            if exec_path.exists():
+                try:
+                    data = json.loads(exec_path.read_text(encoding='utf-8'))
+                    if isinstance(data, dict) and str(data.get('id')) == tid:
+                        exec_path.unlink()
+                except Exception:
+                    pass
+            return True, '已删除任务 %s' % tid
+        if sub == 'LOAD':
+            # 合并前先刷新平台任务，保证 App 能加载到最新平台下发任务
+            if self.platform_bridge is not None:
+                try:
+                    self.platform_bridge.sync_platform_tasks()
+                except Exception as exc:
+                    self.get_logger().warning(f'同步平台任务失败: {exc}')
+            md5 = self._pcd_md5()
+            if md5:
+                path = self._task_list_path(md5)
+                tasks = self._load_task_list(path)
+                if tasks:
+                    return True, json.dumps(tasks, ensure_ascii=False)
+            return True, '[]'
+        return False, '未知TASKS指令: ' + sub
+
+
+    def _handle_mode(self, parts):
+        if len(parts) < 2:
+            return False, '格式应为 MODE:<manual|auto>'
+        mode = parts[1].lower()
+        self.uav_command_pub.publish(String(data='MODE:' + mode.upper()))
+        return True, '已转发模式切换: ' + mode
+
+    # ================================================================ 状态发布
+    def _request_pcd_refresh(self):
+        """App 打开点云图层时请求重发点云（2 秒防抖）。"""
+        import time
+
+        now = time.monotonic()
+        last = getattr(self, "_pcd_refresh_ts", 0.0)
+        if now - last < 2.0:
+            return
+        self._pcd_refresh_ts = now
+        threading.Thread(target=self._startup_publish_pcd, daemon=True).start()
+
+    def _startup_publish_pcd(self):
+        """启动后发布机载历史点云地图（存在时），供 App 点云页加载。"""
+        time.sleep(5.0)  # 等待 DDS 发现与订阅匹配
+        if not os.path.exists(config.PCD_FILE_PATH):
+            self.get_logger().warning(f'历史点云地图不存在: {config.PCD_FILE_PATH}')
+            return
+        try:
+            n = self.pcd.publish_pcd_map(config.PCD_FILE_PATH)
+            self.get_logger().info(f'已发布历史点云地图: {n} 点')
+        except Exception as e:
+            self.get_logger().error(f'启动发布点云失败: {e}')
+
+    def publish_service_state(self):
+        items = []
+        for unit in config.SERVICE_UNITS:
+            items.append('%s=%d' % (unit, 1 if is_active(unit) else 0))
+        self.state_pub.publish(String(data=';'.join(items)))
+
+
+def main(args=None):
+    # 配置标准库 logging（模块内 getLogger 的 INFO 级日志默认无 handler 会被丢弃）
+    logging.basicConfig(
+        level=logging.INFO,
+        format='[%(asctime)s] [%(name)s] [%(levelname)s] %(message)s')
+    import rclpy
+    rclpy.init(args=args)
+    node = RobotAppServiceNode()
+    executor = MultiThreadedExecutor()
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

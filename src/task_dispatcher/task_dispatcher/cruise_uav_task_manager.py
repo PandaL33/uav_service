@@ -198,6 +198,8 @@ class CruiseUavTaskManager:
         # 任务状态（task_id/cruises/visited_waypoints）原样保留
         self.task_paused: bool = False
 
+        # 平台桥（合入 robot_app_service 后由 task_dispatcher_node 注入）
+        self.platform_bridge = None
         logger.info('巡检任务管理器初始化完成')
 
     def _mission_event_callback(self, msg: String):
@@ -915,7 +917,14 @@ class CruiseUavTaskManager:
             
             # 存储任务
             self.tasks[task_id] = body
-            
+
+            # 同步到 App 任务库（离线也可从 App 加载/执行平台下发任务）
+            if self.platform_bridge is not None:
+                try:
+                    self.platform_bridge.on_platform_cruise_task(body)
+                except Exception as e:
+                    logger.warning(f'同步平台任务到 App 失败: {e}')
+
             logger.info(f'成功设置巡检任务: {task_id}, 名称: {body["taskName"]}')
 
             # 检查是否启用
@@ -924,6 +933,12 @@ class CruiseUavTaskManager:
                 with self._lock:
                     self.is_executing = True
                     self.current_task_id = task_id
+                # 平台任务接管前先抢占停止 App 侧巡航/建图
+                if self.platform_bridge is not None:
+                    try:
+                        self.platform_bridge.preempt_app('平台下发启用巡检任务')
+                    except Exception as e:
+                        logger.warning(f'抢占停止 App 任务失败: {e}')
                 # 下发巡检任务到机器人（放入线程中执行，避免阻塞MQTT处理）
                 self._task_thread = threading.Thread(target=self._execute_task_thread, args=(task_id, body), daemon=True)
                 self._task_thread.start()
@@ -996,6 +1011,13 @@ class CruiseUavTaskManager:
                 # 设置执行状态
                 self.is_executing = True
                 self.current_task_id = task_id
+
+            # 平台任务接管前先抢占停止 App 侧巡航/建图，避免双目标发布
+            if self.platform_bridge is not None:
+                try:
+                    self.platform_bridge.preempt_app('平台下发执行巡检任务')
+                except Exception as e:
+                    logger.warning(f'抢占停止 App 任务失败: {e}')
 
             # 下发巡检任务到机器人（放入线程中执行，避免阻塞MQTT处理）
             self._task_thread = threading.Thread(target=self._execute_task_thread, args=(task_id, self.tasks[task_id]), daemon=True)
@@ -1434,6 +1456,13 @@ class CruiseUavTaskManager:
 
                     rmap = self.map_manager.update_pcd_map(map_file_id, map_file_uri)
                     logger.info(f"更新pcd地图完成: {rmap}")
+                    # 地图切换成功后归档到 App 地图库，并把平台任务投影到该地图
+                    if self.platform_bridge is not None and rmap:
+                        try:
+                            self.platform_bridge.on_platform_map_updated(
+                                map_file_id, map_file_uri, body.get('mapName'))
+                        except Exception as e:
+                            logger.warning(f'归档地图到 App 失败: {e}')
 
                     logger.info('启动ego_planner.service服务...')
                     subprocess.run(['sudo', 'systemctl', 'start', 'ego_planner.service'], timeout=120)
