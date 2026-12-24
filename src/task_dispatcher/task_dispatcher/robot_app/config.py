@@ -89,11 +89,16 @@ CLOUD_FILE_MAX_POINTS = 100000  # 点云详情下发点数上限
 
 # ---------------- 避障距离配置 ----------------
 # App「AVOID:GET / AVOID:SET:<米>」读写；ego_planner_launch.py 启动规划服务时读取
-# 并覆盖 grid_map/obstacles_inflation（当前飞行中不热更新，下次启动规划服务生效）
+# 并覆盖 grid_map/obstacles_inflation。SET 成功后会尝试通过
+# /ego_planner_node/set_parameters 热更新（立即重建 fine 膨胀层），规划服务未运行时
+# 仅落盘、下次启动生效。最小 0.0 = 关闭膨胀（原始点云障碍仍保留）。
 AVOID_CONFIG_PATH = '/home/cat/robot_app_data/avoidance.json'
-AVOID_RADIUS_DEFAULT = 0.3
-AVOID_RADIUS_MIN = 0.1
-AVOID_RADIUS_MAX = 2.0
+AVOID_RADIUS_DEFAULT = 0.0
+AVOID_RADIUS_MIN = 0.0
+AVOID_RADIUS_MAX = 5.0
+# 规划器节点参数热更新（与 rkdrone_launch/launch/ego_planner_launch.py 一致）
+PLANNER_SET_PARAMS_SERVICE = '/ego_planner_node/set_parameters'
+PLANNER_INFLATION_PARAM = 'grid_map/obstacles_inflation'
 
 # ---------------- 规划轨迹叠加 ----------------
 # 后端订阅 ego_planner 的 B 样条轨迹并采样为简化 JSON 发布，供 App 叠加显示

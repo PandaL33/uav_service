@@ -69,6 +69,11 @@ public class PointCloudView extends View {
     private float[] cloudPts;
     private int[] cloudColors;
     private int cloudN;
+    /** 全点云高度范围 */
+    private float cloudZMin, cloudZMax;
+    /** 高度裁剪：启用后只绘制 [clipLo, clipHi] 内点云，并按该区间重新归一化高度渐变色 */
+    private boolean zClip;
+    private float clipLo, clipHi;
 
     public PointCloudView(Context context) {
         super(context);
@@ -155,31 +160,89 @@ public class PointCloudView extends View {
             needFit = true;
         }
         if (cloudXyz != null) {
-            // 抽稀（超出绘制上限按步长取样），高度渐变色只按包围盒归一化一次
-            int total = cloudXyz.length / 3;
-            int stride = Math.max(1, total / MAX_DRAW_POINTS);
-            int m = 0;
-            for (int i = 0; i + 2 < cloudXyz.length; i += 3 * stride) m++;
-            cloudPts = new float[m * 3];
-            cloudColors = new int[m];
             float minZ = Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
             for (int i = 0; i + 2 < cloudXyz.length; i += 3) {
                 float z = cloudXyz[i + 2];
                 if (z < minZ) minZ = z;
                 if (z > maxZ) maxZ = z;
             }
-            float spanZ = Math.max(maxZ - minZ, 1e-3f);
-            int idx = 0;
-            for (int i = 0; i + 2 < cloudXyz.length; i += 3 * stride) {
-                cloudPts[idx * 3] = cloudXyz[i];
-                cloudPts[idx * 3 + 1] = cloudXyz[i + 1];
-                cloudPts[idx * 3 + 2] = cloudXyz[i + 2];
-                cloudColors[idx] = colorFor((cloudXyz[i + 2] - minZ) / spanZ);
-                idx++;
+            cloudZMin = minZ;
+            cloudZMax = maxZ;
+            if (zClip) {
+                // 新数据沿用已有裁剪区间（越界则收敛到新范围；完全错开则取消裁剪）
+                clipLo = Math.max(cloudZMin, Math.min(cloudZMax, clipLo));
+                clipHi = Math.max(cloudZMin, Math.min(cloudZMax, clipHi));
+                if (clipHi - clipLo < 1e-3f) zClip = false;
             }
-            cloudN = idx;
+            rebuildCloud();
         }
         invalidate();
+    }
+
+    public boolean hasCloudData() { return cloudXyz != null; }
+    public float getZMin() { return cloudZMin; }
+    public float getZMax() { return cloudZMax; }
+    public boolean isZClipActive() { return zClip; }
+    public float getClipLo() { return zClip ? clipLo : cloudZMin; }
+    public float getClipHi() { return zClip ? clipHi : cloudZMax; }
+
+    /** 设置高度显示范围（米）：范围外点不绘制，并按 [lo, hi] 重新归一化 Z 轴渐变色后立即重绘。 */
+    public void setZRange(float lo, float hi) {
+        if (cloudXyz == null) return;
+        float l = Math.max(cloudZMin, Math.min(cloudZMax, Math.min(lo, hi)));
+        float h = Math.max(cloudZMin, Math.min(cloudZMax, Math.max(lo, hi)));
+        if (h - l < 1e-3f) {
+            h = Math.min(cloudZMax, l + 1e-3f);
+            l = Math.max(cloudZMin, h - 1e-3f);
+        }
+        boolean full = l <= cloudZMin + 1e-4f && h >= cloudZMax - 1e-4f;
+        zClip = !full;
+        clipLo = l;
+        clipHi = h;
+        rebuildCloud();
+        invalidate();
+    }
+
+    /** 取消高度裁剪：恢复全云范围与全云高度着色。 */
+    public void resetZRange() {
+        zClip = false;
+        if (cloudXyz != null) rebuildCloud();
+        invalidate();
+    }
+
+    /** 按当前显示高度范围重建抽稀点云与 Z 渐变色。 */
+    private void rebuildCloud() {
+        if (cloudXyz == null) return;
+        float lo = zClip ? clipLo : cloudZMin;
+        float hi = zClip ? clipHi : cloudZMax;
+        float span = Math.max(hi - lo, 1e-3f);
+        int total = cloudXyz.length / 3;
+        int inRange = 0;
+        for (int i = 0; i + 2 < cloudXyz.length; i += 3) {
+            float z = cloudXyz[i + 2];
+            if (!zClip || (z >= lo && z <= hi)) inRange++;
+        }
+        int stride = Math.max(1, inRange / MAX_DRAW_POINTS);
+        int m = 0;
+        for (int i = 0; i + 2 < cloudXyz.length; i += 3 * stride) {
+            float z = cloudXyz[i + 2];
+            if (zClip && (z < lo || z > hi)) continue;
+            m++;
+        }
+        if (m > total) m = total;
+        cloudPts = new float[m * 3];
+        cloudColors = new int[m];
+        int idx = 0;
+        for (int i = 0; i + 2 < cloudXyz.length; i += 3 * stride) {
+            float z = cloudXyz[i + 2];
+            if (zClip && (z < lo || z > hi)) continue;
+            cloudPts[idx * 3] = cloudXyz[i];
+            cloudPts[idx * 3 + 1] = cloudXyz[i + 1];
+            cloudPts[idx * 3 + 2] = z;
+            cloudColors[idx] = colorFor((z - lo) / span);
+            idx++;
+        }
+        cloudN = idx;
     }
 
     @Override

@@ -2,7 +2,7 @@
 
 思翼 MK15 遥控器（Android 9，5.5 英寸 1920×1080）上的无人机地面站 App。通过
 **rosbridge_suite**（WebSocket JSON，`ws://机载RK3588:9090`）与机载
-`robot_app_service`（机载任务服务，仓库 `robot_app_service/`）交互：
+`robot_app` 提供 App 侧的机载任务服务（已合入 `task_dispatcher`，随 `task_dispatcher.service` 启动）交互：
 
 - 订阅机载聚合遥测：`/robot_app/telemetry`（10Hz JSON）、`/robot_app/pcl_pose`
 - 播放 RTSP 视频：`rtsp://192.168.144.25:8554/main.264`（H.265，Media3 ExoPlayer）
@@ -26,8 +26,8 @@ robot_app/
 └── README.md
 ```
 
-`RobotCommand.srv` 接口包已迁至 `robot_app_service/src/robot_app_interfaces`
-（随机载服务一起在 RK3588 上 colcon 构建）。
+`RobotCommand.srv` 接口包位于 `uav_service/src/robot_app/robot_app_interfaces`
+（随 `task_dispatcher` 一起在 RK3588 上 colcon 构建）。
 
 ## 一、构建 App
 
@@ -50,33 +50,30 @@ robot_app/
 
 ### 接入真实机载链路
 
-1. RK3588 侧部署 `robot_app_service`（含 rosbridge_server，见其 `deploy_rk3588.sh`），
-   确认 `ros2 launch robot_app_service robot_app_service.launch.py` 已启动 WebSocket（9090）。
-2. 修改 `RobotConfig.java` 中的 `BRIDGE_HOST`（机载 IP）、RTSP 地址、话题名、
-   robot_app_service 单元名以匹配现场。
+1. RK3588 侧部署 `uav_service`（含 rosbridge_server），确认 `task_dispatcher.service`
+   已启动并拉起 rosbridge WebSocket（9090）。
+2. 修改 `RobotConfig.java` 中的 `BRIDGE_HOST`（机载 IP）、RTSP 地址、话题名等以匹配现场。
 3. App 编译无需任何 ROS2 依赖（WebSocket 客户端位于
    `src/main/java/com/robotapp/uav/ros2/RosBridgeUavRos2Client.java`）。
 
 
 ## 二、RK3588 侧机载服务
 
-机载端由 `robot_app_service`（仓库根目录 `robot_app_service/`）提供服务，运行在
-RK3588 上，直接对接 PX4、ego_planner 与 build_map_drone，并响应 App 的
+机载端由 `task_dispatcher` 内的 App 节点（源码 `task_dispatcher/task_dispatcher/robot_app/`）
+提供服务，运行在 RK3588 上，直接对接 PX4、ego_planner 与 build_map_drone，并响应 App 的
 `/robot_app/command` 请求、发布 `/robot_app/service_state`（格式 `unit=1;unit=0`）
 与 `/robot_app/task_event`（任务状态 JSON）。
 
-`robot_app_service` 仓库本身即 colcon 工作区（`src/` 下含 `robot_app_service` 与
-`robot_app_interfaces` 两个包），默认部署到机载 `~/robot_app_service`：
+旧独立包 `robot_app_service` 已清理删除，不再是单独 colcon 包或 systemd 服务；接口包
+`robot_app_interfaces` 保留在 `uav_service/src/robot_app/robot_app_interfaces`。部署与构建
+使用仓库根目录 `scripts/deploy_services.sh`（可按需加 `--build-uav` 重新编译
+`task_dispatcher ... robot_app_interfaces` 并重启 `task_dispatcher.service`）。
 
-```bash
-# 机载 RK3588（ROS2 Humble）
-cd robot_app_service/scripts && bash deploy_rk3588.sh
-```
+App 启动任务独立于平台：`TASK:EXEC:<json>` 仅经机载 `task_dispatcher` 执行，不依赖平台通道；
+任务完成后仅由 `PcdArchiver` 本地归档到机载 `data/pcd`，不上传平台。采集数据页仅用于浏览、
+预览、删除这些机载本地归档点云（状态显示“本地归档”）。
 
-脚本会 `colcon build` 并自动重启 systemd 服务（只 build 不重启时旧进程仍运行旧代码，
-例如 App 会提示「未知指令类型: CLOUDS」）。
-
-建议以 systemd 方式常驻（部署脚本已注册）；ROS_DOMAIN_ID 需与
+建议以 systemd 方式常驻（`task_dispatcher.service`）；ROS_DOMAIN_ID 需与
 uXRCE-DDS Agent 一致，并确保遥控器与 RK3588 网络互通。
 
 ### 控制指令协议
@@ -98,6 +95,7 @@ App 调用 `/robot_app/command`，`command` 字段：
 | `TASKS:SAVE:<json>` / `TASKS:LOAD` | 任务 JSON 持久化 |
 | `POWER:on\|off` | 整栈启动 / 停止 |
 | `MODE:manual\|auto` | 模式切换（转发 `/uav_command`） |
+| `AVOID:GET` / `AVOID:SET:<米>` | 读取/设置避障半径（0~5m，App 0.25m 步进，0=关闭；读不到配置按关闭处理） |
 | `ESTOP` | 急停并终止任务 |
 
 服务单元映射：采集 `build_map_drone`、图传 `cam_control`、定位 `microxrce-agent`、
@@ -112,26 +110,29 @@ App 调用 `/robot_app/command`，`command` 字段：
 ```
 
 含义是**端口 9090 已被另一个进程占用**，本实例始终没绑定成功（服务状态仍显示 running，
-但 App 连不上）。常见原因是上一次 `ros2 launch` 残留、或手工在终端里起过一份
-`ros2 launch robot_app_service ...` 与 systemd 实例并存。
+但 App 连不上）。常见原因是上一次进程残留、或手工在终端里另起了一份 rosbridge 与
+`task_dispatcher.service` 并存。
 
 ```bash
 # 查看占用者（PID / 进程名）
 sudo ss -ltnp 'sport = :9090'
-ps -ef | grep -E "rosbridge_websocket|robot_app_service.launch" | grep -v grep
+ps -ef | grep -E "rosbridge_websocket|task_dispatcher" | grep -v grep
 
-# 一键修复（停服务 → 清残留 → 重启 → 校验端口）
-cd ~/robot_app_service && bash scripts/fix_rosbridge_port.sh
+# 清理残留后重启服务
+sudo fuser -k 9090/tcp 2>/dev/null || true
+sudo pkill -f rosbridge_websocket 2>/dev/null || true
+sudo systemctl restart task_dispatcher.service
 ```
 
-`systemd/robot_app_service.service` 已加 `ExecStartPre` 自动释放 9090、`TimeoutStopSec=15`
-确保停止时整棵 launch 进程树被回收；更新后需 `sudo systemctl daemon-reload`。
+`task_dispatcher.service` 已加 `ExecStartPre` 自动释放 9090、`TimeoutStopSec=15`
+确保停止时整棵进程树被回收；更新后需 `sudo systemctl daemon-reload`。
 
 ## 三、设备与注意事项
 
 - 界面按 **960×540dp** 设计基准（MK15 density 320，1dp=2px）：`MainActivity.attachBaseContext` 将 `densityDpi` 固定为 320、`fontScale=1`，布局与字号数值即 960×540dp 画布坐标；新增/修改 UI 时直接按 960×540 画布标注。
 - MK15 为横屏，Activity 已锁定 `landscape` 并沉浸式全屏、常亮。
-- RTSP 失败时保留占位画面并每 5 秒自动重连；H.265 解码依赖设备硬解能力。
+- RTSP 视频基于 Media3 ExoPlayer + LIVE555，强制 RTP over TCP，显式优先高通硬件 HEVC 解码器
+  `OMX.qcom.video.decoder.hevc`；低延迟、看门狗与重连机制见下方「四、视频播放与低延迟参数」。
 - rosbridge WebSocket 为明文（`ws://`），已开启 `usesCleartextTraffic` 与
   `network_security_config` 放行；`BRIDGE_HOST` 需为机载 RK3588 的 IP。
 - 遥控器与 RK3588 需在同一网段（192.168.144.x）；App 无 DDS 参与，
@@ -139,3 +140,65 @@ cd ~/robot_app_service && bash scripts/fix_rosbridge_port.sh
 - 历史说明：旧版按运行目标提供 emulator/device 两个变体以打包 rcljava 原生库；
   迁移到 rosbridge 后已移除变体，`app/libs`（历史 rcljava jar）与 `src/main/jniLibs`
   已彻底删除，App 依赖仅剩 okhttp 与 androidx。
+
+## 四、视频播放与低延迟参数
+
+实现位于 `app/src/main/java/com/robotapp/uav/video/RtspPlayer.java`，参数在
+`RobotConfig.java` 与 `app/src/main/assets/robot_config.json`（同名配置以 json 为准）。
+
+### 播放链路
+
+1. 使用 **Media3 ExoPlayer** 拉取 `rtsp://192.168.144.25:8554/main.264`（HEVC 720p30，LIVE555）。
+2. 通过 `DefaultRenderersFactory` + 自定义 `MediaCodecSelector` 显式优先
+   `OMX.qcom.video.decoder.hevc`，开启软件解码兜底；日志 `解码器: ...` 可确认实际命中。
+3. `RtspMediaSource.Factory` 开启 `setForceUseRtpTcp(true)`（`RTSP_FORCE_TCP`）避免 UDP 丢包花屏。
+4. 启动缓冲：`DefaultLoadControl`，当前默认
+   `bufferMinMs=60 / bufferMaxMs=2000 / bufferPlaybackMs=30 / bufferRebufferMs=60`。
+5. 起播收到 `STATE_READY` 后执行一次 `shiftSampleTimestampsToFirst()`：反射读取 LIVE555
+   `SampleQueue`，把已缓冲样本的 `timesUs`、`largestQueuedTimestampUs`、`sampleOffsetUs`
+   整体减去首帧 PTS，消除 RTSP 握手/等关键帧造成的时间轴空洞（实测约 1 秒）。
+6. 运行中 `latencyController` 每 `RTSP_LATENCY_CHECK_MS=33ms` 用
+   `getBufferedPosition() - getCurrentPosition()` 作为积压 `lag`：
+   - 仅当 `lag > RTSP_CATCHUP_TARGET_MS + 50`（80+50=130ms）且距上次追赶超过
+     `RTSP_CATCHUP_INTERVAL_MS=1000ms` 时，调用 `shiftSamplesBy()` 前移样本时间戳；
+   - 每次最多前移 `RTSP_CATCHUP_MAX_SHIFT_MS=100ms`，目标水位 `RTSP_CATCHUP_TARGET_MS=80ms`；
+   - 不变速、不 seek、不 flush 解码器（该设备 MediaCodec 被 seek flush 后可能无输出，
+     非 1x 倍速会闪屏，故均禁用）。
+7. UI 不因缓冲/追帧隐藏 `PlayerView`，`videoPlaceholder` 始终 `GONE`，并设置
+   `setKeepContentOnPlayerReset(true)`，避免露出背景底图造成闪烁。
+
+### 看门狗与重连
+
+- **缓冲看门狗**：`STATE_BUFFERING` 持续 8 秒触发 `resyncToLive()`（重建 RTSP 会话）；
+  10 秒限频，避免高频重连把摄像头 LIVE555 服务打挂。
+- **无帧看门狗**：帧回调记录 `lastFrameRenderMs`，每 1 秒检查；`STATE_READY` 且播放中
+  超过 4 秒无新帧时，限频 10 秒后重连。
+- **错误重连**：`onPlayerError` 后按指数退避（初始 2 秒，翻倍，上限 30 秒）重连，
+  成功进入 `STATE_READY` 后重置退避。
+- **摄像头 RTSP 服务保护**：LIVE555 被高频重连/异常会话打挂时 `8554` 会 `Connection refused`，
+  需物理重启摄像头；排查可在遥控器 adb 内确认：
+  ```bash
+  ping -c 2 192.168.144.25
+  toybox nc -w 3 192.168.144.25 8554 < /dev/null && echo PORT_OPEN || echo PORT_CLOSED
+  ```
+
+### 调试日志
+
+```bash
+adb connect 10.0.4.80:5555
+adb -s 10.0.4.80:5555 logcat -c
+adb -s 10.0.4.80:5555 shell am force-stop com.robotapp.uav
+adb -s 10.0.4.80:5555 shell am start -n com.robotapp.uav/.MainActivity
+adb -s 10.0.4.80:5555 logcat -d -s RtspPlayer
+```
+
+关键日志：`解码器`（是否硬件 HEVC）、`视频状态: lag=...`（积压）、`低频追赶`（追帧）、
+`帧回调: late/drift/pts`、`播放状态`、`缓冲超时，重连 RTSP 恢复`、`无帧超时(...ms)，重连 RTSP 恢复`。
+
+### 已知限制
+
+- 延迟目标约 80~150ms；目标压到 1 帧（33ms）会因摄像头源约 50ms 的发送抖动导致频繁
+  `STATE_BUFFERING`，实际不可达。
+- 运行中追帧依赖反射修改 `SampleQueue` 时间戳，已通过“每秒最多 1 次、每次最多 100ms”限频限幅降低风险。
+- 若后续需要接近 QGC 的 ~1 帧延迟与更高稳定性，建议改为自研 RTSP/RTP + MediaCodec 直解丢帧，
+  或采用与 QGC 类似的 GStreamer 管线。

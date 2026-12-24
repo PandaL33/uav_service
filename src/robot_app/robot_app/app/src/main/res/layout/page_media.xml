@@ -156,30 +156,6 @@
                     android:visibility="gone">
 
                     <TextView
-                        android:id="@+id/btn_media_upload"
-                        android:layout_width="0dp"
-                        android:layout_height="60dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_btn_primary"
-                        android:gravity="center"
-                        android:text="上传"
-                        android:textColor="#FFFFFF"
-                        android:textSize="19.5sp"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:id="@+id/btn_media_retry"
-                        android:layout_width="0dp"
-                        android:layout_height="60dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_btn_primary"
-                        android:gravity="center"
-                        android:text="↻ 重传"
-                        android:textColor="#FFFFFF"
-                        android:textSize="19.5sp"
-                        android:visibility="gone" />
-
-                    <TextView
                         android:id="@+id/btn_media_detail"
                         android:layout_width="0dp"
                         android:layout_height="60dp"

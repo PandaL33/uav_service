@@ -60,6 +60,12 @@ try:
 except ImportError:  # 未安装算法接口包时仅禁用 ALGO:* 指令
     AlgoControl = None
 
+try:
+    from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+    from rcl_interfaces.srv import SetParameters
+except ImportError:  # rcl_interfaces 缺失时禁用避障参数热更新
+    Parameter = ParameterType = ParameterValue = SetParameters = None
+
 from . import config
 from . import cloud_catalog
 from .cruise_manager import CruiseManager
@@ -132,6 +138,12 @@ class RobotAppServiceNode(Node):
         self.algo_client = None
         if AlgoControl is not None:
             self.algo_client = self.create_client(AlgoControl, '/algo_control')
+
+        # 避障半径热更新客户端（ego_planner 节点标准参数服务）
+        self.avoid_param_client = None
+        if SetParameters is not None:
+            self.avoid_param_client = self.create_client(
+                SetParameters, config.PLANNER_SET_PARAMS_SERVICE)
 
         cb_group = ReentrantCallbackGroup()
         self.service = self.create_service(
@@ -228,8 +240,40 @@ class RobotAppServiceNode(Node):
         return False, '未知 PLATFORM 指令: ' + action
 
     # ------------------------------------------------------------ 避障距离配置
+    def _push_avoid_inflation(self, radius):
+        """调用 ego_planner 参数服务热更新 grid_map 膨胀半径。
+
+        返回 (状态, 说明)：updated / unavailable / unsupported / timeout / failed。
+        """
+        if self.avoid_param_client is None:
+            return 'unsupported', '未安装 rcl_interfaces'
+        if not self.avoid_param_client.service_is_ready():
+            if not self.avoid_param_client.wait_for_service(timeout_sec=0.3):
+                return 'unavailable', '规划节点未运行'
+        request = SetParameters.Request()
+        request.parameters = [Parameter(
+            name=config.PLANNER_INFLATION_PARAM,
+            value=ParameterValue(type=ParameterType.PARAMETER_DOUBLE,
+                                 double_value=float(radius)))]
+        future = self.avoid_param_client.call_async(request)
+        deadline = time.time() + 1.5
+        while not future.done() and time.time() < deadline:
+            time.sleep(0.02)
+        if not future.done():
+            return 'timeout', '参数服务调用超时'
+        try:
+            result = future.result()
+        except Exception as exc:
+            return 'failed', str(exc)
+        if result is None:
+            return 'failed', '参数服务无响应'
+        if result.results and result.results[0].successful:
+            return 'updated', ''
+        reason = result.results[0].reason if result.results else '规划节点拒绝参数'
+        return 'failed', reason or '规划节点拒绝参数'
+
     def _handle_avoid(self, parts):
-        """AVOID:GET / AVOID:SET:<米>：读取/保存避障半径，供 ego_planner 下次启动使用。"""
+        """AVOID:GET / AVOID:SET:<米>：读取/保存避障半径，并热更新规划器膨胀半径。"""
         action = parts[1].upper() if len(parts) > 1 else 'GET'
         if action == 'GET':
             r = config.AVOID_RADIUS_DEFAULT
@@ -245,7 +289,8 @@ class RobotAppServiceNode(Node):
                 'min': config.AVOID_RADIUS_MIN,
                 'max': config.AVOID_RADIUS_MAX,
                 'default': config.AVOID_RADIUS_DEFAULT,
-                'applies': 'next_planner_start',
+                'applies': 'hot_update',
+                'hot_update': True,
             }, ensure_ascii=False)
         if action == 'SET':
             if len(parts) < 3:
@@ -268,8 +313,17 @@ class RobotAppServiceNode(Node):
                 os.replace(tmp, config.AVOID_CONFIG_PATH)
             except Exception as exc:
                 return False, '保存避障配置失败: ' + str(exc)
-            return True, (f'避障距离已设为 {r:.2f}m，'
-                          '下次启动规划服务时生效（飞行中不热更新）')
+            label = '0.00m（关闭避障膨胀）' if r <= 0.0 else f'{r:.2f}m'
+            hot_state, hot_msg = self._push_avoid_inflation(r)
+            if hot_state == 'updated':
+                return True, f'避障距离已设为 {label}，热更新已生效'
+            if hot_state == 'unavailable':
+                return True, (f'避障距离已设为 {label}，规划服务未运行，'
+                              '将在下次启动规划服务时生效')
+            if hot_state == 'unsupported':
+                return True, f'避障距离已设为 {label}，将在下次启动规划服务时生效'
+            return False, (f'避障距离已保存为 {label}，但热更新失败'
+                           f'（{hot_msg}），将在下次启动规划服务时生效')
         return False, '未知 AVOID 指令: ' + action
 
     # ------------------------------------------------------------ 航点存储

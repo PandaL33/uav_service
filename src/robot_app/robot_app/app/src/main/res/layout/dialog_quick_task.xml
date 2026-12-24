@@ -148,6 +148,19 @@
                     android:layout_weight="1" />
 
                 <TextView
+                    android:id="@+id/btn_qt_import"
+                    android:layout_width="wrap_content"
+                    android:layout_height="45dp"
+                    android:layout_marginEnd="9dp"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:paddingStart="15dp"
+                    android:paddingEnd="15dp"
+                    android:text="导入JSON"
+                    android:textColor="#344054"
+                    android:textSize="16.5sp" />
+
+                <TextView
                     android:id="@+id/btn_qt_clear"
                     android:layout_width="wrap_content"
                     android:layout_height="45dp"

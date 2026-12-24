@@ -370,6 +370,16 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
 
+            <com.robotapp.uav.ui.ZClipPanel
+                android:id="@+id/zclip_exec_map"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_margin="21dp"
+                android:background="@drawable/bg_osd"
+                android:padding="10dp"
+                android:visibility="gone" />
+
             <FrameLayout
                 android:id="@+id/exec_live_container"
                 android:layout_width="match_parent"
@@ -400,6 +410,15 @@
                     android:id="@+id/exec_cloud"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent" />
+
+                <com.robotapp.uav.ui.ZClipPanel
+                    android:id="@+id/zclip_exec_cloud"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|start"
+                    android:layout_margin="21dp"
+                    android:background="@drawable/bg_osd"
+                    android:padding="10dp" />
 
                 <TextView
                     android:id="@+id/btn_exec_cloud_refresh"

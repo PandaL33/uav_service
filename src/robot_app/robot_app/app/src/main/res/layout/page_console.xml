@@ -102,7 +102,7 @@
             android:gravity="center"
             android:paddingStart="4dp"
             android:paddingEnd="4dp"
-            android:text="避障 0.30m"
+            android:text="避障 关闭(0m)"
             android:textColor="#FFB020"
             android:textSize="13sp" />
 
@@ -116,6 +116,18 @@
             android:textColor="#FFFFFF"
             android:textSize="18sp" />
     </LinearLayout>
+
+    <!-- 点云地图高度（Z）裁剪面板：双滑块调整显示高度，裁剪后按新区间重绘 Z 渐变色 -->
+    <com.robotapp.uav.ui.ZClipPanel
+        android:id="@+id/zclip_map"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="21dp"
+        android:layout_marginTop="122dp"
+        android:background="@drawable/bg_osd"
+        android:padding="10dp"
+        android:visibility="gone" />
 
 
     <TextView

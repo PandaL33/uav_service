@@ -10,7 +10,7 @@
     "timeoutMs": 5000,
     "retryMs": 5000,
     "bufferMinMs": 60,
-    "bufferMaxMs": 1000,
+    "bufferMaxMs": 2000,
     "bufferPlaybackMs": 30,
     "bufferRebufferMs": 60,
     "latencyCheckMs": 33,

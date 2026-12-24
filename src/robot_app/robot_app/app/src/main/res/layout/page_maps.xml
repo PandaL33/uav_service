@@ -93,16 +93,35 @@
                 android:textColor="#FFFFFF"
                 android:textSize="19.5sp" />
 
-            <TextView
-                android:id="@+id/btn_map_live"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="60dp"
                 android:layout_marginTop="12dp"
-                android:background="@drawable/bg_btn_white"
-                android:gravity="center"
-                android:text="实时点云"
-                android:textColor="#344054"
-                android:textSize="19.5sp" />
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btn_map_live"
+                    android:layout_width="0dp"
+                    android:layout_height="60dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:text="实时点云"
+                    android:textColor="#344054"
+                    android:textSize="19.5sp" />
+
+                <TextView
+                    android:id="@+id/btn_map_mark"
+                    android:layout_width="0dp"
+                    android:layout_height="60dp"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:text="标记航点"
+                    android:textColor="#344054"
+                    android:textSize="19.5sp" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/btn_map_refresh"
@@ -318,6 +337,15 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
 
+            <com.robotapp.uav.ui.ZClipPanel
+                android:id="@+id/zclip_mlive"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_margin="21dp"
+                android:background="@drawable/bg_osd"
+                android:padding="10dp" />
+
             <TextView
                 android:id="@+id/btn_mlive_refresh"
                 android:layout_width="wrap_content"
@@ -331,6 +359,131 @@
                 android:text="刷新"
                 android:textColor="#475467"
                 android:textSize="18sp" />
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- 建图标记航点：建图过程中在点云地图上点击标记，建图完成后自动生成任务并支持导出 JSON -->
+    <LinearLayout
+        android:id="@+id/map_wp_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="66dp"
+            android:background="#FAFBFC"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="21dp"
+            android:paddingEnd="21dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="建图标记航点"
+                android:textColor="#101828"
+                android:textSize="22.5sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1.5dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/tv_mapwp_info"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_osd"
+                android:paddingStart="15dp"
+                android:paddingTop="9dp"
+                android:paddingEnd="15dp"
+                android:paddingBottom="9dp"
+                android:text="已标记 0 个航点"
+                android:textColor="#D0E3FF"
+                android:textSize="18sp" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:background="@color/card_stroke" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="#0B1220"
+            android:clickable="true">
+
+            <com.robotapp.uav.ui.PointCloudMapView
+                android:id="@+id/map_wp_map"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_margin="21dp"
+                android:background="@drawable/bg_osd"
+                android:lineSpacingExtra="4dp"
+                android:paddingStart="15dp"
+                android:paddingTop="9dp"
+                android:paddingEnd="15dp"
+                android:paddingBottom="9dp"
+                android:text="点击点云地图标记航点，默认高度 3m\n建图完成后自动生成任务"
+                android:textColor="#D0E3FF"
+                android:textSize="16.5sp" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|end"
+                android:layout_margin="21dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btn_mapwp_clear"
+                    android:layout_width="wrap_content"
+                    android:layout_height="45dp"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:paddingStart="21dp"
+                    android:paddingEnd="21dp"
+                    android:text="清空"
+                    android:textColor="#475467"
+                    android:textSize="18sp" />
+
+                <TextView
+                    android:id="@+id/btn_mapwp_export"
+                    android:layout_width="wrap_content"
+                    android:layout_height="45dp"
+                    android:layout_marginStart="12dp"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:paddingStart="21dp"
+                    android:paddingEnd="21dp"
+                    android:text="导出JSON"
+                    android:textColor="#475467"
+                    android:textSize="18sp" />
+
+                <TextView
+                    android:id="@+id/btn_mapwp_gen"
+                    android:layout_width="wrap_content"
+                    android:layout_height="45dp"
+                    android:layout_marginStart="12dp"
+                    android:background="@drawable/bg_btn_primary"
+                    android:gravity="center"
+                    android:paddingStart="21dp"
+                    android:paddingEnd="21dp"
+                    android:text="生成任务"
+                    android:textColor="#FFFFFF"
+                    android:textSize="18sp" />
+            </LinearLayout>
         </FrameLayout>
     </LinearLayout>
 

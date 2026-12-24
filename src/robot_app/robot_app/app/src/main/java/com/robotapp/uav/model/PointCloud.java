@@ -2,6 +2,8 @@ package com.robotapp.uav.model;
 
 public class PointCloud {
 
+    /** 机载本地归档点云（不上传平台） */
+    public static final String STATUS_ARCHIVED = "本地归档";
     public static final String STATUS_UPLOADED = "已传";
     public static final String STATUS_PENDING = "待传";
     public static final String STATUS_UPLOADING = "上传中";

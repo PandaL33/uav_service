@@ -69,6 +69,26 @@ public class RtspPlayer {
     private boolean initialSeekDone = false;
     private boolean tsShiftDone = false;
     private long retryDelayMs = Math.max(2000, RobotConfig.RTSP_RETRY_MS);
+    private long lastFrameRenderMs = 0;
+    private long lastCatchupMs = 0;
+    private final Runnable frameWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (released || player == null) return;
+            long now = SystemClock.elapsedRealtime();
+            boolean playing = player.getPlayWhenReady()
+                    && player.getPlaybackState() == Player.STATE_READY;
+            if (playing && lastFrameRenderMs > 0 && now - lastFrameRenderMs > 4000) {
+                if (now - lastJumpMs >= 10000) {
+                    lastJumpMs = now;
+                    Log.w(TAG, "无帧超时(" + (now - lastFrameRenderMs) + "ms)，重连 RTSP 恢复");
+                    resyncToLive();
+                    return;
+                }
+            }
+            handler.postDelayed(this, 1000);
+        }
+    };
     private final Runnable bufferingWatchdog = new Runnable() {
         @Override
         public void run() {
@@ -126,6 +146,9 @@ public class RtspPlayer {
         if (released) return;
         releasePlayer();
         handler.removeCallbacks(bufferingWatchdog);
+        handler.removeCallbacks(frameWatchdog);
+        lastFrameRenderMs = 0;
+        lastCatchupMs = 0;
         setCatchup(false);
         catchupStartMs = 0;
         lastKeyframeJumpMs = 0;
@@ -148,7 +171,27 @@ public class RtspPlayer {
                             RobotConfig.RTSP_BUFFER_PLAYBACK_MS,
                             RobotConfig.RTSP_BUFFER_REBUFFER_MS)
                     .build();
-            player = new ExoPlayer.Builder(playerView.getContext())
+            // 显式优先高通硬件 HEVC 解码器，避免落到软件解码
+            final androidx.media3.exoplayer.mediacodec.MediaCodecSelector selector =
+                    (mimeType, secure, tunneling) -> {
+                        java.util.List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> all =
+                                androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(
+                                        mimeType, secure, tunneling);
+                        if ("video/hevc".equals(mimeType)) {
+                            java.util.List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> sorted =
+                                    new ArrayList<>(all);
+                            sorted.sort((a, b) -> Integer.compare(
+                                    "OMX.qcom.video.decoder.hevc".equals(a.name) ? 0 : 1,
+                                    "OMX.qcom.video.decoder.hevc".equals(b.name) ? 0 : 1));
+                            return sorted;
+                        }
+                        return all;
+                    };
+            androidx.media3.exoplayer.DefaultRenderersFactory renderersFactory =
+                    new androidx.media3.exoplayer.DefaultRenderersFactory(playerView.getContext())
+                            .setEnableDecoderFallback(true)
+                            .setMediaCodecSelector(selector);
+            player = new ExoPlayer.Builder(playerView.getContext(), renderersFactory)
                     .setLoadControl(loadControl)
                     .setLivePlaybackSpeedControl(new LowLatencySpeedControl())
                     .build();
@@ -167,6 +210,9 @@ public class RtspPlayer {
                         }
                         handler.removeCallbacks(latencyController);
                         handler.post(latencyController);
+                        if (lastFrameRenderMs == 0) lastFrameRenderMs = SystemClock.elapsedRealtime();
+                        handler.removeCallbacks(frameWatchdog);
+                        handler.postDelayed(frameWatchdog, 1000);
                     } else if (state == Player.STATE_BUFFERING) {
                         notifyState(false, "RTSP 缓冲中…");
                         handler.removeCallbacks(bufferingWatchdog);
@@ -185,6 +231,13 @@ public class RtspPlayer {
                 }
             });
             player.addAnalyticsListener(new AnalyticsListener() {
+                @Override
+                public void onVideoDecoderInitialized(
+                        EventTime eventTime, String decoderName, long initializedTimestampMs,
+                        long initializationDurationMs) {
+                    Log.i(TAG, "解码器: " + decoderName);
+                }
+
                 @Override
                 public void onVideoFrameProcessingOffset(
                         EventTime eventTime, long totalProcessingOffsetUs, int frameCount) {
@@ -217,6 +270,7 @@ public class RtspPlayer {
                     long lateMs = (nowNs - releaseTimeNs) / 1_000_000;
                     frameLagMs = lateMs;
                     long nowWallMs = SystemClock.elapsedRealtime();
+                    lastFrameRenderMs = nowWallMs;
                     long ptsMs = presentationTimeUs / 1000;
                     long delta = nowWallMs - ptsMs;
                     if (baseWallMinusPtsMs == Long.MIN_VALUE) {
@@ -549,13 +603,16 @@ public class RtspPlayer {
                 // RTSP 的 getTotalBufferedDuration() 不可用（长期 0~2ms），
                 // 用 已缓冲位置 - 当前播放位置 作为播放点落后直播边缘的真实积压。
                 long lagMs = Math.max(bufferedMs, Math.max(0, frameLagMs));
-                // 积压超过目标水位时，直接把缓冲样本时间戳整体前移消掉多余积压（丢弃迟到帧），
-                // 不 seek、不 flush 解码器、不变速，避免闪屏与卡死。
-                if (bufferedMs > 110) {
-                    long excessMs = Math.min(bufferedMs - 80, 1000);
-                    if (excessMs >= 15) {
+                // 低频、限幅追帧：每秒最多一次，每次最多前移 100ms，降低并发改写 SampleQueue 的风险。
+                if (bufferedMs > RobotConfig.RTSP_CATCHUP_TARGET_MS + 50
+                        && now - lastCatchupMs >= RobotConfig.RTSP_CATCHUP_INTERVAL_MS) {
+                    long excessMs = Math.min(
+                            bufferedMs - RobotConfig.RTSP_CATCHUP_TARGET_MS,
+                            RobotConfig.RTSP_CATCHUP_MAX_SHIFT_MS);
+                    if (excessMs >= 30) {
+                        lastCatchupMs = now;
                         shiftSamplesBy(excessMs * 1000);
-                        Log.i(TAG, "积压追赶: lag=" + bufferedMs + "ms shift=" + excessMs + "ms");
+                        Log.i(TAG, "低频追赶: lag=" + bufferedMs + "ms shift=" + excessMs + "ms");
                     }
                 }
                 if (now - lastStatusLogMs >= 2000) {
@@ -636,6 +693,7 @@ public class RtspPlayer {
 
     private void releasePlayer() {
         handler.removeCallbacks(latencyController);
+        handler.removeCallbacks(frameWatchdog);
         LowLatencySpeedControl.setSpeed(1.0f);
         currentSpeed = 1.0f;
         if (player != null) {

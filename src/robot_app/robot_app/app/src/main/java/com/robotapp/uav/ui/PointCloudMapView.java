@@ -17,10 +17,10 @@ import android.view.View;
 import java.util.Locale;
 
 /**
- * 机载点云地图查看器：俯视渲染 robot_app_service 从 /home/cat/slam_data/3d_map/3dmap.pcd
- * 转发而来的点云（/robot_app/pcd_map），按高度渐变着色 Blue->Green->Yellow->Red，
- * 支持拖动平移、双指缩放、双击复位；指点飞行取点模式下单击返回归一化坐标，
- * 并渲染绿色临时航点标记。
+ * 机载点云地图查看器：三维正交投影渲染 robot_app_service 从 /home/cat/slam_data/3d_map/3dmap.pcd
+ * 转发而来的点云（/robot_app/pcd_map），按高度渐变着色 Blue->Green->Yellow->Red；
+ * 支持单指旋转（偏航/俯仰）、双指缩放与平移、双击复位；指点飞行取点模式下单击返回归一化坐标，
+ * 并渲染绿色临时航点标记及避障圈/TF/轨迹/航点等叠加层。
  */
 public class PointCloudMapView extends View {
 
@@ -31,12 +31,19 @@ public class PointCloudMapView extends View {
 
     private float[] cloud;      // x,y,z 三元组平铺
     private int pointCount;
-    private int[] colors;       // 预计算的高度渐变色
+    private int[] colors;       // 预计算的高度渐变色（按当前显示高度范围归一化）
     private float minX, minY, zMin, zMax, worldW, worldH;
+    /** 高度裁剪：启用后仅绘制 [zClipLo, zClipHi] 内点云，并按该区间重新归一化高度渐变色 */
+    private boolean zClip;
+    private float zClipLo, zClipHi;
 
-    // 视图变换：screenX = (x - minX) * scale + offsetX；screenY 高度方向翻转
+    // 三维相机参数（正交投影）：yaw 绕世界 Z 轴旋转，elev 为俯仰角（90°=正俯视）
     private float scale = 1f;
-    private float offsetX, offsetY;
+    private float panX, panY;
+    private float yawDeg;
+    private float elevDeg = 90f;
+    private float centerX, centerY;
+    private float cyaw = 1f, syaw = 0f, sinE = 1f, cosE = 0f;
     private boolean fitDone = true;
     private boolean dirty = true;
     private Bitmap cache;
@@ -91,6 +98,11 @@ public class PointCloudMapView extends View {
     private final Paint planPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     /** 视角：0=全图俯视 1=跟随设备 2=机头朝上 */
     private int viewMode;
+
+    // 多指手势状态：双指拖动平移，单指拖动旋转
+    private boolean multiTouch;
+    private boolean hasMulti;
+    private float lastMultiX, lastMultiY;
 
     // /robot_app/pcd_map 分块接收进度：pcdRecv >= 0 且未收齐时绘制进度条，收齐后 setCloud 复位
     private int pcdRecv = -1;
@@ -151,7 +163,15 @@ public class PointCloudMapView extends View {
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     @Override
                     public boolean onScale(ScaleGestureDetector d) {
-                        scale = Math.max(0.002f, Math.min(50f, scale * d.getScaleFactor()));
+                        float old = scale;
+                        float next = Math.max(0.002f, Math.min(50f, old * d.getScaleFactor()));
+                        float k = next / old;
+                        // 围绕双指中心缩放，保持焦点世界位置不动
+                        float fx = d.getFocusX() - getWidth() / 2f;
+                        float fy = d.getFocusY() - getHeight() / 2f;
+                        panX = fx - (fx - panX) * k;
+                        panY = fy - (fy - panY) * k;
+                        scale = next;
                         dirty = true;
                         invalidate();
                         return true;
@@ -164,8 +184,10 @@ public class PointCloudMapView extends View {
 
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
-                offsetX -= dx;
-                offsetY += dy; // distanceY = e1-e2（手指反向量），加号才是内容跟随手指
+                if (multiTouch) return true;
+                // 单指旋转：dx 横向偏航、dy 纵向俯仰（distanceX/Y = 旧点-新点，取反向使画面跟随手指）
+                yawDeg -= dx * 0.35f;
+                elevDeg = Math.max(15f, Math.min(90f, elevDeg - dy * 0.25f));
                 dirty = true;
                 invalidate();
                 return true;
@@ -173,6 +195,10 @@ public class PointCloudMapView extends View {
 
             @Override
             public boolean onDoubleTap(MotionEvent e) {
+                yawDeg = 0f;
+                elevDeg = 90f;
+                panX = 0f;
+                panY = 0f;
                 fitDone = false;
                 dirty = true;
                 invalidate();
@@ -228,15 +254,73 @@ public class PointCloudMapView extends View {
         }
         worldW = Math.max(maxX - minX, 0.001f);
         worldH = Math.max(maxY - minY, 0.001f);
-        colors = new int[count];
-        float span = Math.max(zMax - zMin, 0.001f);
-        for (int i = 0; i < count; i++) {
-            float t = (xyz[i * 3 + 2] - zMin) / span;
-            colors[i] = heightRamp(t);
+        centerX = minX + worldW / 2f;
+        centerY = minY + worldH / 2f;
+        if (!(zMin <= zMax)) {
+            zMin = 0f;
+            zMax = 0f;
         }
+        if (zClip) {
+            // 新数据沿用已有裁剪区间（越界则收敛到新范围；完全错开则取消裁剪）
+            float lo = Math.max(zMin, Math.min(zMax, zClipLo));
+            float hi = Math.max(zMin, Math.min(zMax, zClipHi));
+            if (hi - lo < 1e-3f) {
+                zClip = false;
+            } else {
+                zClipLo = lo;
+                zClipHi = hi;
+            }
+        }
+        colors = new int[count];
+        applyZColors();
         fitDone = false;
         dirty = true;
         invalidate();
+    }
+
+    public float getZMin() { return zMin; }
+    public float getZMax() { return zMax; }
+    public boolean isZClipActive() { return zClip; }
+    public float getClipLo() { return zClip ? zClipLo : zMin; }
+    public float getClipHi() { return zClip ? zClipHi : zMax; }
+
+    /** 设置高度显示范围（米）：范围外点不绘制，并按 [lo, hi] 重新归一化 Z 轴渐变色后立即重绘。 */
+    public void setZRange(float lo, float hi) {
+        if (cloud == null || pointCount <= 0) return;
+        float l = Math.max(zMin, Math.min(zMax, Math.min(lo, hi)));
+        float h = Math.max(zMin, Math.min(zMax, Math.max(lo, hi)));
+        if (h - l < 1e-3f) {
+            h = Math.min(zMax, l + 1e-3f);
+            l = Math.max(zMin, h - 1e-3f);
+        }
+        boolean full = l <= zMin + 1e-4f && h >= zMax - 1e-4f;
+        zClip = !full;
+        zClipLo = l;
+        zClipHi = h;
+        applyZColors();
+        dirty = true;
+        invalidate();
+    }
+
+    /** 取消高度裁剪：恢复全云范围与全云高度着色。 */
+    public void resetZRange() {
+        zClip = false;
+        if (cloud != null && pointCount > 0 && colors != null) applyZColors();
+        dirty = true;
+        invalidate();
+    }
+
+    /** 按当前显示高度范围重算 Z 渐变色（裁剪后以 [lo, hi] 为新的归一化区间）。 */
+    private void applyZColors() {
+        if (cloud == null || colors == null) return;
+        float lo = zClip ? zClipLo : zMin;
+        float hi = zClip ? zClipHi : zMax;
+        float span = Math.max(hi - lo, 0.001f);
+        for (int i = 0; i < pointCount; i++) {
+            float z = cloud[i * 3 + 2];
+            if (zClip && (z < lo || z > hi)) continue;
+            colors[i] = heightRamp((z - lo) / span);
+        }
     }
 
     /** Wait state text uses unicode escapes: shell edits keep this file ASCII-safe. */
@@ -324,12 +408,65 @@ public class PointCloudMapView extends View {
         return Color.rgb((int) (r * 255), (int) (g * 255), (int) (b * 255));
     }
 
+    /** 根据当前 yaw/elev 与视角模式刷新相机三角函数缓存。 */
+    private void updateCamera() {
+        float effYaw = yawDeg;
+        if (viewMode == 2 && deviceMarkVisible && cloud != null && pointCount > 0) {
+            effYaw += deviceHeading; // 机头朝上：绕 Z 轴随航向旋转
+        }
+        double y = Math.toRadians(effYaw);
+        double e = Math.toRadians(elevDeg);
+        cyaw = (float) Math.cos(y);
+        syaw = (float) Math.sin(y);
+        sinE = (float) Math.sin(e);
+        cosE = (float) Math.cos(e);
+    }
+
+    /** 世界坐标 -> 屏幕 X（正交投影，地面 X/Y 经 yaw 旋转）。 */
+    private float projX(float wx, float wy) {
+        float xr = wx - centerX, yr = wy - centerY;
+        return getWidth() * 0.5f + panX + (cyaw * xr - syaw * yr) * scale;
+    }
+
+    /** 世界坐标 -> 屏幕 Y（地面 Y 按俯仰角压缩，Z 高度抬升）。 */
+    private float projY(float wx, float wy, float wz) {
+        float xr = wx - centerX, yr = wy - centerY;
+        float ry = syaw * xr + cyaw * yr;
+        return getHeight() * 0.5f + panY - (ry * sinE + wz * cosE) * scale;
+    }
+
     private void fitToView() {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0 || pointCount <= 0) return;
-        scale = Math.min(w / worldW, h / worldH) * 0.9f;
-        offsetX = (w - worldW * scale) / 2f;
-        offsetY = (h - worldH * scale) / 2f;
+        updateCamera();
+        float minPx = Float.MAX_VALUE, maxPx = -Float.MAX_VALUE;
+        float minPy = Float.MAX_VALUE, maxPy = -Float.MAX_VALUE;
+        float x0 = centerX - worldW / 2f, x1 = centerX + worldW / 2f;
+        float y0 = centerY - worldH / 2f, y1 = centerY + worldH / 2f;
+        for (int ix = 0; ix < 2; ix++) {
+            float x = ix == 0 ? x0 : x1;
+            for (int iy = 0; iy < 2; iy++) {
+                float y = iy == 0 ? y0 : y1;
+                float xr = x - centerX, yr = y - centerY;
+                float px = cyaw * xr - syaw * yr;
+                float ry = syaw * xr + cyaw * yr;
+                for (int iz = 0; iz < 2; iz++) {
+                    float z = iz == 0 ? zMin : zMax;
+                    float py = -(ry * sinE + z * cosE);
+                    if (px < minPx) minPx = px;
+                    if (px > maxPx) maxPx = px;
+                    if (py < minPy) minPy = py;
+                    if (py > maxPy) maxPy = py;
+                }
+            }
+        }
+        float spanX = Math.max(maxPx - minPx, 0.001f);
+        float spanY = Math.max(maxPy - minPy, 0.001f);
+        scale = Math.max(0.002f, Math.min(50f, Math.min(w * 0.9f / spanX, h * 0.9f / spanY)));
+        float cpx = (minPx + maxPx) / 2f;
+        float cpy = (minPy + maxPy) / 2f;
+        panX = -cpx * scale;
+        panY = -cpy * scale;
         fitDone = true;
     }
 
@@ -347,6 +484,7 @@ public class PointCloudMapView extends View {
         deviceHeading = headingDeg;
         deviceLabel = label != null ? label : "U-01";
         deviceMarkVisible = true;
+        if (viewMode == 2) dirty = true;
         invalidate();
     }
 
@@ -360,6 +498,7 @@ public class PointCloudMapView extends View {
     public void setDevicePositionMeters(float x, float y, float headingDeg, String label) {
         if (Float.isNaN(x) || Float.isNaN(y)) {
             deviceMarkVisible = false;
+            if (viewMode == 2) dirty = true;
             invalidate();
             return;
         }
@@ -369,6 +508,7 @@ public class PointCloudMapView extends View {
         deviceHeading = headingDeg;
         deviceLabel = label != null ? label : "Uav";
         deviceMarkVisible = true;
+        if (viewMode == 2) dirty = true;
         invalidate();
     }
 
@@ -391,6 +531,7 @@ public class PointCloudMapView extends View {
     /** 切换视角：0=全图俯视 1=跟随设备 2=机头朝上 */
     public void setViewMode(int mode) {
         viewMode = ((mode % 3) + 3) % 3;
+        dirty = true;
         invalidate();
     }
 
@@ -428,19 +569,16 @@ public class PointCloudMapView extends View {
 
     private float followShiftX() {
         if (viewMode == 0 || !hasDevicePos()) return 0f;
-        float sx = (deviceWorldX() - minX) * scale + offsetX;
+        float sx = projX(deviceWorldX(), deviceWorldY());
         return getWidth() / 2f - sx;
     }
 
     private float followShiftY() {
         if (viewMode == 0 || !hasDevicePos()) return 0f;
-        float sy = getHeight() - ((deviceWorldY() - minY) * scale + offsetY);
+        float sy = projY(deviceWorldX(), deviceWorldY(), 0f);
         return getHeight() / 2f - sy;
     }
 
-    private float viewRotDeg() {
-        return viewMode == 2 && hasDevicePos() ? -deviceHeading : 0f;
-    }
     /** 同步已标注航点列表（归一化坐标 + 名称），在点云上以红色三角渲染（航向默认 0°） */
     public void setWaypoints(float[] xs, float[] ys, String[] labels) {
         setWaypoints(xs, ys, labels, null);
@@ -456,6 +594,17 @@ public class PointCloudMapView extends View {
         invalidate();
     }
 
+    /** 航向角（罗盘，0°=北）在屏幕上的旋转角：使向上三角指向航向方向。 */
+    private float screenHeadingRotation(float wx, float wy, float headingDeg) {
+        float sx = projX(wx, wy);
+        float sy = projY(wx, wy, 0f);
+        double h = Math.toRadians(headingDeg);
+        float ex = projX(wx + (float) Math.sin(h), wy + (float) Math.cos(h));
+        float ey = projY(wx + (float) Math.sin(h), wy + (float) Math.cos(h), 0f);
+        float deg = (float) Math.toDegrees(Math.atan2(ey - sy, ex - sx));
+        return deg + 90f;
+    }
+
     private void drawWaypoints(Canvas canvas) {
         if (wpCount == 0 || cloud == null || scale <= 0f) return;
         // 相邻航点按顺序虚线连接
@@ -464,21 +613,18 @@ public class PointCloudMapView extends View {
             float ay = (wpNY[i - 1] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float bx = (wpNX[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float by = (wpNY[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-            canvas.drawLine((ax - minX) * scale + offsetX,
-                    getHeight() - ((ay - minY) * scale + offsetY),
-                    (bx - minX) * scale + offsetX,
-                    getHeight() - ((by - minY) * scale + offsetY),
-                    wpLine);
+            canvas.drawLine(projX(ax, ay), projY(ax, ay, 0f),
+                    projX(bx, by), projY(bx, by, 0f), wpLine);
         }
         for (int i = 0; i < wpCount; i++) {
             float wx = (wpNX[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float wy = (wpNY[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-            float sx = (wx - minX) * scale + offsetX;
-            float sy = getHeight() - ((wy - minY) * scale + offsetY);
-            // 红色三角航点标记：箭头指向航向角（0° 朝东/屏幕右方，90° 朝北）
+            float sx = projX(wx, wy);
+            float sy = projY(wx, wy, 0f);
+            // 红色三角航点标记：箭头指向航向角（0° 朝北/屏幕上方）
             float head = wpHeads != null && i < wpHeads.length ? wpHeads[i] : 0f;
             canvas.save();
-            canvas.rotate(90f - head, sx, sy);
+            canvas.rotate(screenHeadingRotation(wx, wy, head), sx, sy);
             wpPath.reset();
             wpPath.moveTo(sx, sy - 13f);
             wpPath.lineTo(sx - 10f, sy + 10f);
@@ -499,15 +645,15 @@ public class PointCloudMapView extends View {
             }
         }
     }
+
     private void drawDeviceMark(Canvas canvas) {
         if (!deviceMarkVisible || cloud == null || scale <= 0f) return;
         float wx = deviceMeters ? deviceWx : (deviceMarkX - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
         float wy = deviceMeters ? deviceWy : (deviceMarkY - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-        float sx = (wx - minX) * scale + offsetX;
-        float sy = getHeight() - ((wy - minY) * scale + offsetY);
+        float sx = projX(wx, wy);
+        float sy = projY(wx, wy, 0f);
         canvas.save();
-        // 机载 heading 为罗盘角（0°=北），换算为 0°=东 的显示角（与航点航向约定一致）
-        canvas.rotate(90f - deviceHeading, sx, sy);
+        canvas.rotate(screenHeadingRotation(wx, wy, deviceHeading), sx, sy);
         devicePath.reset();
         devicePath.moveTo(sx, sy - 16f);
         devicePath.lineTo(sx - 9f, sy + 11f);
@@ -520,20 +666,18 @@ public class PointCloudMapView extends View {
         devicePaint.setTextSize(28f);
         canvas.drawText(deviceLabel, sx + 14f, sy + 10f, devicePaint);
     }
-    /** 屏幕坐标 -> 共享归一化坐标（±MAP_RANGE_M 米帧），逆变换视角平移/旋转 */
+
+    /** 屏幕坐标 -> 共享归一化坐标（±MAP_RANGE_M 米帧）：反投影到 z=0 地面平面。 */
     private float[] screenToNorm(float sx, float sy) {
+        updateCamera();
         float x = sx - followShiftX();
         float y = sy - followShiftY();
-        float rot = viewRotDeg();
-        if (rot != 0f) {
-            float cx = getWidth() / 2f, cy = getHeight() / 2f;
-            double rad = Math.toRadians(-rot);
-            float dx = x - cx, dy = y - cy;
-            x = cx + (float) (dx * Math.cos(rad) - dy * Math.sin(rad));
-            y = cy + (float) (dx * Math.sin(rad) + dy * Math.cos(rad));
-        }
-        float wx = (x - offsetX) / scale + minX;
-        float wy = (getHeight() - y - offsetY) / scale + minY;
+        float rx = (x - getWidth() / 2f - panX) / scale;
+        float ry = -(y - getHeight() / 2f - panY) / (scale * Math.max(sinE, 0.05f));
+        float xr = cyaw * rx + syaw * ry;
+        float yr = -syaw * rx + cyaw * ry;
+        float wx = xr + centerX;
+        float wy = yr + centerY;
         return new float[]{0.5f + wx / (2f * RobotConfig.MAP_RANGE_M),
                 0.5f + wy / (2f * RobotConfig.MAP_RANGE_M)};
     }
@@ -542,20 +686,35 @@ public class PointCloudMapView extends View {
     private void drawAvoidZone(Canvas canvas) {
         if (!showAvoid || avoidRadiusM <= 0f || !hasDevicePos()) return;
         float wx = deviceWorldX(), wy = deviceWorldY();
-        float sx = (wx - minX) * scale + offsetX;
-        float sy = getHeight() - ((wy - minY) * scale + offsetY);
+        float sx = projX(wx, wy);
+        float sy = projY(wx, wy, 0f);
         float rPx = avoidRadiusM * scale;
         if (rPx < 6f) return;
-        canvas.drawCircle(sx, sy, rPx, avoidFill);
-        canvas.drawCircle(sx, sy, rPx, avoidStroke);
+        // 地面圆在三维视角下投影为椭圆
+        Path ring = new Path();
+        for (int i = 0; i <= 48; i++) {
+            double a = 2.0 * Math.PI * i / 48.0;
+            float px = wx + avoidRadiusM * (float) Math.cos(a);
+            float py = wy + avoidRadiusM * (float) Math.sin(a);
+            float qx = projX(px, py), qy = projY(px, py, 0f);
+            if (i == 0) ring.moveTo(qx, qy);
+            else ring.lineTo(qx, qy);
+        }
+        ring.close();
+        canvas.drawPath(ring, avoidFill);
+        canvas.drawPath(ring, avoidStroke);
         int stride = Math.max(1, pointCount / 25000);
         int hit = 0;
         float r2 = avoidRadiusM * avoidRadiusM;
         for (int i = 0; i < pointCount; i += stride) {
+            if (zClip) {
+                float z = cloud[i * 3 + 2];
+                if (z < zClipLo || z > zClipHi) continue;
+            }
             float dx = cloud[i * 3] - wx, dy = cloud[i * 3 + 1] - wy;
             if (dx * dx + dy * dy <= r2) {
-                float px = (cloud[i * 3] - minX) * scale + offsetX;
-                float py = getHeight() - ((cloud[i * 3 + 1] - minY) * scale + offsetY);
+                float px = projX(cloud[i * 3], cloud[i * 3 + 1]);
+                float py = projY(cloud[i * 3], cloud[i * 3 + 1], cloud[i * 3 + 2]);
                 canvas.drawCircle(px, py, 3.2f, avoidPoint);
                 hit++;
             }
@@ -569,28 +728,37 @@ public class PointCloudMapView extends View {
     /** TF 坐标轴：设备位置绘制机体 X（前，红）/ Y（左，绿）轴与航向 */
     private void drawTfAxes(Canvas canvas) {
         if (!showTf || !hasDevicePos()) return;
-        float sx = (deviceWorldX() - minX) * scale + offsetX;
-        float sy = getHeight() - ((deviceWorldY() - minY) * scale + offsetY);
+        float wx = deviceWorldX(), wy = deviceWorldY();
+        float sx = projX(wx, wy);
+        float sy = projY(wx, wy, 0f);
         float len = 48f;
         double h = Math.toRadians(deviceHeading);
-        float fx = (float) Math.sin(h), fy = -(float) Math.cos(h);
-        float lx = fy, ly = -fx;
+        float fxw = (float) Math.sin(h), fyw = (float) Math.cos(h);
+        float lxw = -fyw, lyw = fxw;
+        float dx = projX(wx + fxw, wy + fyw) - sx;
+        float dy = projY(wx + fxw, wy + fyw, 0f) - sy;
+        float n = (float) Math.hypot(dx, dy);
+        if (n > 1e-4f) { dx /= n; dy /= n; }
+        float ldx = projX(wx + lxw, wy + lyw) - sx;
+        float ldy = projY(wx + lxw, wy + lyw, 0f) - sy;
+        float ln = (float) Math.hypot(ldx, ldy);
+        if (ln > 1e-4f) { ldx /= ln; ldy /= ln; }
         tfPaint.setColor(0xFFEF4444);
-        canvas.drawLine(sx, sy, sx + fx * len, sy + fy * len, tfPaint);
+        canvas.drawLine(sx, sy, sx + dx * len, sy + dy * len, tfPaint);
         tfPaint.setColor(0xFF22C55E);
-        canvas.drawLine(sx, sy, sx + lx * len * 0.8f, sy + ly * len * 0.8f, tfPaint);
+        canvas.drawLine(sx, sy, sx + ldx * len * 0.8f, sy + ldy * len * 0.8f, tfPaint);
         tfText.setColor(0xFFF87171);
-        canvas.drawText("X", sx + fx * (len + 8f), sy + fy * (len + 8f), tfText);
+        canvas.drawText("X", sx + dx * (len + 8f), sy + dy * (len + 8f), tfText);
         tfText.setColor(0xFF4ADE80);
-        canvas.drawText("Y", sx + lx * (len * 0.8f + 8f), sy + ly * (len * 0.8f + 8f), tfText);
+        canvas.drawText("Y", sx + ldx * (len * 0.8f + 8f), sy + ldy * (len * 0.8f + 8f), tfText);
     }
 
     private void drawPlanPath(Canvas canvas) {
         if (planN < 2 || cloud == null || scale <= 0f) return;
         Path p = new Path();
         for (int i = 0; i < planN; i++) {
-            float sx = (planX[i] - minX) * scale + offsetX;
-            float sy = getHeight() - ((planY[i] - minY) * scale + offsetY);
+            float sx = projX(planX[i], planY[i]);
+            float sy = projY(planX[i], planY[i], 0f);
             if (i == 0) p.moveTo(sx, sy);
             else p.lineTo(sx, sy);
         }
@@ -601,13 +769,14 @@ public class PointCloudMapView extends View {
         if (trailN < 2 || cloud == null || scale <= 0f) return;
         Path p = new Path();
         for (int i = 0; i < trailN; i++) {
-            float sx = (trailX[i] - minX) * scale + offsetX;
-            float sy = getHeight() - ((trailY[i] - minY) * scale + offsetY);
+            float sx = projX(trailX[i], trailY[i]);
+            float sy = projY(trailX[i], trailY[i], 0f);
             if (i == 0) p.moveTo(sx, sy);
             else p.lineTo(sx, sy);
         }
         canvas.drawPath(p, trailPaint);
     }
+
     @Override
     protected void onDraw(Canvas canvas) {
         canvas.drawColor(0xFF101828);
@@ -630,18 +799,13 @@ public class PointCloudMapView extends View {
             return;
         }
         if (!fitDone) fitToView();
+        updateCamera();
         if (dirty || cache == null || cacheW != getWidth() || cacheH != getHeight()) {
             renderCache();
         }
-        float cx = getWidth() / 2f, cy = getHeight() / 2f;
-        float shiftX = followShiftX(), shiftY = followShiftY(), rot = viewRotDeg();
+        float shiftX = followShiftX(), shiftY = followShiftY();
         canvas.save();
         canvas.translate(shiftX, shiftY);
-        if (rot != 0f) {
-            canvas.translate(cx, cy);
-            canvas.rotate(rot);
-            canvas.translate(-cx, -cy);
-        }
         if (cache != null) {
             canvas.drawBitmap(cache, 0, 0, null);
         }
@@ -683,14 +847,14 @@ public class PointCloudMapView extends View {
         }
     }
 
-    /** 绿色临时航点标记：大圆点 + 白描边，随平移缩放实时跟随。 */
+    /** 绿色临时航点标记：大圆点 + 白描边，随三维视角实时跟随。 */
     private void drawTempMark(Canvas canvas) {
         if (!hasTemp || pointCount <= 0) return;
         float d = getResources().getDisplayMetrics().density;
         float wx = (tempNX - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
         float wy = (tempNY - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-        float sx = (wx - minX) * scale + offsetX;
-        float sy = getHeight() - ((wy - minY) * scale + offsetY);
+        float sx = projX(wx, wy);
+        float sy = projY(wx, wy, 0f);
         mark.setStyle(Paint.Style.FILL);
         mark.setColor(0xFF22C55E);
         canvas.drawCircle(sx, sy, 9f * d, mark);
@@ -701,12 +865,12 @@ public class PointCloudMapView extends View {
         mark.setStyle(Paint.Style.FILL);
     }
 
-    /** 蓝色停机坪标注：世界坐标 (0,0) 处圆点 + "停机坪"文字，随平移缩放实时跟随。 */
+    /** 蓝色停机坪标注：世界坐标 (0,0) 处圆点 + "停机坪"文字，随三维视角实时跟随。 */
     private void drawPadMark(Canvas canvas) {
         if (!padVisible || pointCount <= 0) return;
         float d = getResources().getDisplayMetrics().density;
-        float sx = (0f - minX) * scale + offsetX;
-        float sy = getHeight() - ((0f - minY) * scale + offsetY);
+        float sx = projX(0f, 0f);
+        float sy = projY(0f, 0f, 0f);
         mark.setStyle(Paint.Style.FILL);
         mark.setColor(0xFFFFFFFF);
         canvas.drawCircle(sx, sy, 4f * d, mark);
@@ -728,11 +892,20 @@ public class PointCloudMapView extends View {
         }
         Canvas c = new Canvas(cache);
         c.drawColor(0xFF101828);
-        // 单帧最多绘制约 6 万点，超出按步长抽稀（拖动/缩放保持流畅）
+        updateCamera();
+        float halfW = cacheW * 0.5f + panX;
+        float halfH = cacheH * 0.5f + panY;
+        // 单帧最多绘制约 6 万点，超出按步长抽稀（旋转/缩放保持流畅）
         int stride = (pointCount + 59999) / 60000;
         for (int i = 0; i < pointCount; i += stride) {
-            float sx = (cloud[i * 3] - minX) * scale + offsetX;
-            float sy = cacheH - ((cloud[i * 3 + 1] - minY) * scale + offsetY);
+            float z = cloud[i * 3 + 2];
+            if (zClip && (z < zClipLo || z > zClipHi)) continue;
+            float xr = cloud[i * 3] - centerX;
+            float yr = cloud[i * 3 + 1] - centerY;
+            float rx = cyaw * xr - syaw * yr;
+            float ry = syaw * xr + cyaw * yr;
+            float sx = halfW + rx * scale;
+            float sy = halfH - (ry * sinE + z * cosE) * scale;
             dot.setColor(colors[i]);
             c.drawPoint(sx, sy, dot);
         }
@@ -741,19 +914,56 @@ public class PointCloudMapView extends View {
 
     private void drawHud(Canvas canvas) {
         info.setTextAlign(Paint.Align.LEFT);
-        canvas.drawText(String.format(Locale.US,
-                        "点云地图 · 高度 %.1fm ~ %.1fm · 范围 %.0fm x %.0fm",
-                        zMin, zMax, worldW, worldH),
-                42f, 96f, info);
-        String viewName = viewMode == 0 ? "全图俯视" : (viewMode == 1 ? "跟随设备" : "机头朝上");
-        canvas.drawText(pickMode
-                ? "点击取点 · 拖动平移 · 双指缩放 · 双击复位 · 视角:" + viewName
-                : "拖动平移 · 双指缩放 · 双击复位 · 视角:" + viewName, 42f, 144f, info);
+        if (zClip) {
+            canvas.drawText(String.format(Locale.US,
+                            "点云地图 · 高度裁剪 %.1fm ~ %.1fm（全云 %.1fm ~ %.1fm）· 范围 %.0fm x %.0fm",
+                            zClipLo, zClipHi, zMin, zMax, worldW, worldH),
+                    42f, 96f, info);
+        } else {
+            canvas.drawText(String.format(Locale.US,
+                            "点云地图 · 高度 %.1fm ~ %.1fm · 范围 %.0fm x %.0fm",
+                            zMin, zMax, worldW, worldH),
+                    42f, 96f, info);
+        }
+        String viewName = viewMode == 0 ? "全图" : (viewMode == 1 ? "跟随设备" : "机头朝上");
+        canvas.drawText((pickMode ? "点击取点 · " : "")
+                + "单指旋转 · 双指缩放/平移 · 双击复位 · 视角:" + viewName, 42f, 144f, info);
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         scaleDetector.onTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            multiTouch = false;
+            hasMulti = false;
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            multiTouch = true;
+            hasMulti = false;
+        }
+        if (multiTouch && event.getPointerCount() >= 2) {
+            int n = event.getPointerCount();
+            float cx = 0f, cy = 0f;
+            for (int i = 0; i < n; i++) {
+                cx += event.getX(i);
+                cy += event.getY(i);
+            }
+            cx /= n;
+            cy /= n;
+            if (action == MotionEvent.ACTION_MOVE && hasMulti) {
+                panX += cx - lastMultiX;
+                panY += cy - lastMultiY;
+                dirty = true;
+                invalidate();
+            }
+            lastMultiX = cx;
+            lastMultiY = cy;
+            hasMulti = true;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            multiTouch = false;
+            hasMulti = false;
+        }
         gestureDetector.onTouchEvent(event);
         return true;
     }

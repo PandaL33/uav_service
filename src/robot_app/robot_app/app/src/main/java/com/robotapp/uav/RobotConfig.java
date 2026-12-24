@@ -80,11 +80,16 @@ public final class RobotConfig {
      * 否则加载被暂停后 TCP 接收缓冲会堆积出数秒延迟。
      */
     public static int RTSP_BUFFER_MIN_MS = 60;
-    public static int RTSP_BUFFER_MAX_MS = 1000;
+    public static int RTSP_BUFFER_MAX_MS = 2000;
     public static int RTSP_BUFFER_PLAYBACK_MS = 30;
     public static int RTSP_BUFFER_REBUFFER_MS = 60;
     /** 延迟看门狗检查周期（毫秒） */
     public static int RTSP_LATENCY_CHECK_MS = 33;
+    /** 低频追帧参数：每秒最多一次，每次最多前移 100ms */
+    public static int RTSP_CATCHUP_INTERVAL_MS = 1000;
+    public static int RTSP_CATCHUP_TARGET_MS = 80;
+    public static int RTSP_CATCHUP_MAX_SHIFT_MS = 100;
+
     /** 目标缓冲（毫秒）：低于此值恢复正常 1x 速度 */
     public static int RTSP_LATENCY_TARGET_MS = 100;
     /** 超过此缓冲（毫秒）才开始柔和加速追帧，留死区避免速度频繁切换导致闪烁 */
