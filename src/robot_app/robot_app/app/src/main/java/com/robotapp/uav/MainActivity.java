@@ -2,6 +2,7 @@ package com.robotapp.uav;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.BitmapFactory;
@@ -21,9 +22,11 @@ import android.util.TypedValue;
 import android.view.View;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -61,7 +64,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -70,9 +80,11 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 遥控器主界面：画面/地图操控台、任务管理、采集数据管理。
@@ -100,6 +112,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     private static final int VIEW_CAM = 0;
     private static final int VIEW_MAP = 1;
+    private static final int VIEW_LIVE = 2;
 
     private static final int TAB_MAP = 0;
     private static final int TAB_LIVE = 1;
@@ -125,7 +138,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     /** 地图图层选择：0 点云地图 1 卫星影像 */
     private int layerSel;
     /** 默认自动模式（原型：自动高亮） */
-    private boolean autoMode = true;
+    private boolean autoMode = false;
+    /** 当前自动模式是否由 App 启动任务触发（任务结束/终止时切回手动） */
+    private boolean autoByTask;
     private boolean overlaysHidden;
     /** 首页遥测数据面板显隐（顶栏电量按钮切换，默认显示并蓝底高亮） */
     private boolean telePanelVisible = true;
@@ -162,6 +177,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private MapListAdapter mapAdapter;
     private final List<MapItem> mapItems = new ArrayList<>();
     private MapItem selectedMap;
+    /** 首页点云地图本地缓存：按地图 MD5 保存点云，供离线/快速显示，随地图管理删除 */
+    private static final String MAP_CACHE_DIR = "map_cache";
+    private static final String MAP_CACHE_PREF = "map_cache_pref";
+    private String homeMapMd5;
     /** 建图指令受理中标志（防重复发起） */
     private boolean mapBuilding;
 
@@ -176,8 +195,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView tvBattery;
     private TextView btnViewCam;
     private TextView btnViewMap;
-    private TextView btnManual;
-    private TextView btnAuto;
+    private TextView btnViewLive;
+    private TextView btnMode;
     private TextView btnTasks;
     private TextView btnMedia;
     private TextView clearHint;
@@ -190,6 +209,32 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView tvMapTf;
     private TextView tvMapAvoidVal;
     private boolean mapFullscreen;
+    // 右上统一控制面板（飞行控制/指点飞行/地图选项）
+    private View panelRight;
+    private View rightContent;
+    private View rightScroll;
+    private TextView rightCollapse;
+    private TextView tabPanelFlight, tabPanelNav, tabPanelMap;
+    private View rightMapSection;
+    private int rightTab = 0;
+    // 视频左下角地图小窗
+    private View panelMini;
+    private FrameLayout miniContent;
+    private TextView miniTabSat, miniTabCloud, miniTabLive, miniCollapse;
+    private int miniType = 0;
+    private boolean miniCollapsed;
+    private PointCloudView consoleLiveCloud;
+    private final Runnable consoleLiveTick = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyFlag) return;
+            if (ros2 != null && online && (viewMode == VIEW_LIVE
+                    || (viewMode == VIEW_CAM && miniType == 2 && !miniCollapsed && !overlaysHidden))) {
+                ros2.requestGridPcd();
+            }
+            ui.postDelayed(this, EXEC_GRID_REFRESH_MS);
+        }
+    };
     private int mapViewMode;
     private float avoidRadiusM = 0f;
     // 本机累计的实际飞行轨迹（world ENU 米，叠加到点云地图）
@@ -220,6 +265,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private FlyMapView flyMap;
     private PointCloudMapView cloudMap;
     private PointCloudMapView execMap;
+    /** 执行详情地图正在加载/展示任务关联地图（避免被默认 /robot_app/pcd_map 覆盖） */
+    private boolean execMapTaskMapActive;
     /** 现场建任务对话框左侧点云地图（打开时非空，用于转发点云加载进度） */
     private PointCloudMapView quickTaskMap;
     /** 现场建任务已选航点 */
@@ -411,6 +458,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
         switchView(VIEW_CAM);
         showPage(PAGE_CONSOLE);
+        restoreHomeMapCache();
 
         rtsp = new RtspPlayer(playerView);
         rtsp.setUrl(RobotConfig.RTSP_URL);
@@ -483,12 +531,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         tvBattery = findViewById(R.id.tv_battery);
         btnViewCam = findViewById(R.id.btn_view_cam);
         btnViewMap = findViewById(R.id.btn_view_map);
+        btnViewLive = findViewById(R.id.btn_view_live);
         cloudMap = findViewById(R.id.cloud_map);
+        consoleLiveCloud = findViewById(R.id.console_live_cloud);
         // 点云地图：绿色三角无人机标记；位置/航向角由遥测回调实时刷新
         //（setDevicePositionMeters，航向 0°朝东约定在视图内换算绘制）
         cloudMap.setDeviceMarkColor(0xFF22C55E);
-        btnManual = findViewById(R.id.btn_manual);
-        btnAuto = findViewById(R.id.btn_auto);
+        btnMode = findViewById(R.id.btn_mode);
         btnTasks = findViewById(R.id.btn_tasks);
         btnMedia = findViewById(R.id.btn_media);
         btnMaps = findViewById(R.id.btn_maps);
@@ -593,22 +642,14 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         findViewById(R.id.btn_home).setOnClickListener(v -> showPage(PAGE_CONSOLE));
         btnViewCam.setOnClickListener(v -> switchView(VIEW_CAM));
         btnViewMap.setOnClickListener(v -> switchView(VIEW_MAP));
+        btnViewLive.setOnClickListener(v -> switchView(VIEW_LIVE));
 
-        btnManual.setOnClickListener(v -> {
-            autoMode = false;
-            syncWaypointsToCloud();
-        refreshModeSegment();
-            setAutoPanelsVisible(true);
-            ros2.callRobotCommand("MODE:manual", null);
-            toast("已切换：手动操控");
-        });
-        btnAuto.setOnClickListener(v -> {
-            autoMode = true;
-            syncWaypointsToCloud();
-        refreshModeSegment();
-            setAutoPanelsVisible(false);
-            ros2.callRobotCommand("MODE:auto", null);
-            toast("已切换：自动任务");
+        // 模式按钮只显示当前“手动/自动”字样，点击切换模式
+        btnMode.setOnClickListener(v -> {
+            autoByTask = false;
+            boolean next = !autoMode;
+            applyAutoMode(next, true);
+            toast(next ? "已切换：自动任务" : "已切换：手动操控");
         });
 
         clearHint.setOnClickListener(v -> setOverlaysHidden(false));
@@ -625,7 +666,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private void setupMapControls() {
         mapControls = findViewById(R.id.map_controls);
         topBar = findViewById(R.id.top_bar);
-        tvMapFull = findViewById(R.id.tv_map_full);
+        tvMapFull = null;
         tvMapView = findViewById(R.id.tv_map_view);
         tvMapTf = findViewById(R.id.tv_map_tf);
         tvMapAvoidVal = findViewById(R.id.tv_map_avoid_val);
@@ -633,7 +674,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         avoidRadiusM = 0f;
         mapViewMode = 0;
         if (mapControls == null) return;
-        tvMapFull.setOnClickListener(v -> setMapFullscreen(!mapFullscreen));
+        if (tvMapFull != null) tvMapFull.setOnClickListener(v -> toggleMapMainOrMini());
         tvMapView.setOnClickListener(v -> cycleMapViewMode());
         tvMapTf.setOnClickListener(v -> {
             boolean on = !cloudMap.isShowTf();
@@ -642,10 +683,133 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         });
         findViewById(R.id.tv_map_avoid_dec).setOnClickListener(v -> changeAvoidRadius(-0.25f));
         findViewById(R.id.tv_map_avoid_inc).setOnClickListener(v -> changeAvoidRadius(0.25f));
+        TextView tvMapClip = findViewById(R.id.tv_map_clip);
+        if (tvMapClip != null) {
+            tvMapClip.setOnClickListener(v -> {
+                if (zclipMap == null) return;
+                boolean show = zclipMap.getVisibility() != View.VISIBLE;
+                zclipMap.setVisibility(show ? View.VISIBLE : View.GONE);
+                styleSeg(tvMapClip, show);
+            });
+        }
         applyAvoidRadius(false);
         styleSeg(tvMapTf, true);
         setupZClipPanels();
+        if (zclipMap != null) zclipMap.setVisibility(View.GONE);
+        setupRightPanel();
         updateMapControlsVisibility();
+    }
+
+    /** 将飞行控制、指点飞行、地图选项合并到右上可折叠框 */
+    private void setupRightPanel() {
+        panelRight = findViewById(R.id.panel_right);
+        rightContent = findViewById(R.id.right_content);
+        rightCollapse = findViewById(R.id.right_collapse);
+        tabPanelFlight = findViewById(R.id.tab_panel_flight);
+        tabPanelNav = findViewById(R.id.tab_panel_nav);
+        tabPanelMap = findViewById(R.id.tab_panel_map);
+        rightScroll = findViewById(R.id.right_scroll);
+        View sections = findViewById(R.id.right_sections);
+        if (panelRight == null || sections == null) return;
+
+        // 移入各功能面板并去掉各自的外框/标题栏，统一由右上框承载
+        panels.flight.setBackground(null);
+        panels.flight.setPadding(0, 0, 0, 0);
+        View flightHeader = (View) findViewById(R.id.flight_collapse).getParent();
+        if (flightHeader != null) flightHeader.setVisibility(View.GONE);
+        reparentToRight(panels.flight, (ViewGroup) sections);
+
+        panels.nav.setBackground(null);
+        panels.nav.setPadding(0, 0, 0, 0);
+        View navHeader = (View) findViewById(R.id.nav_collapse).getParent();
+        if (navHeader != null) navHeader.setVisibility(View.GONE);
+        reparentToRight(panels.nav, (ViewGroup) sections);
+
+        LinearLayout mapSection = new LinearLayout(this);
+        mapSection.setOrientation(LinearLayout.VERTICAL);
+        mapSection.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        rightMapSection = mapSection;
+        if (mapControls != null) {
+            mapControls.setBackground(null);
+            mapControls.setPadding(0, 0, 0, 0);
+            reparentToRight(mapControls, mapSection);
+        }
+        if (zclipMap != null) {
+            LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            zlp.topMargin = 6;
+            if (zclipMap.getParent() instanceof ViewGroup) {
+                ((ViewGroup) zclipMap.getParent()).removeView(zclipMap);
+            }
+            mapSection.addView(zclipMap, zlp);
+        }
+        ((ViewGroup) sections).addView(mapSection);
+
+        tabPanelFlight.setOnClickListener(v -> selectRightTab(0));
+        tabPanelNav.setOnClickListener(v -> selectRightTab(1));
+        tabPanelMap.setOnClickListener(v -> selectRightTab(2));
+        setupCollapse(rightCollapse, panelRight, "控制面板");
+        selectRightTab(rightTab);
+        setPanelCollapsed(rightCollapse, panelRight, true);
+        if (rightContent != null) {
+            rightContent.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob)
+                    -> ui.post(this::clampRightScroll));
+        }
+        if (panels.tele != null) {
+            panels.tele.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob)
+                    -> ui.post(this::clampRightScroll));
+        }
+    }
+
+    /** 限制右上控制框内容高度，超过遥测面板顶部时改为内部滚动，避免与右下遥测重叠 */
+    private void clampRightScroll() {
+        if (rightScroll == null || rightContent == null || panelRight == null
+                || pageConsole == null || pageConsole.getHeight() <= 0) return;
+        if (rightScroll.getVisibility() != View.VISIBLE) return;
+        int bottomLimit = pageConsole.getHeight() - dp(8);
+        if (panels != null && panels.tele != null && panels.tele.getVisibility() == View.VISIBLE
+                && panels.tele.getTop() > 0) {
+            bottomLimit = Math.min(bottomLimit, panels.tele.getTop() - dp(8));
+        }
+        int top = panelRight.getTop() + dp(44);
+        int maxH = Math.max(dp(80), bottomLimit - top);
+        int contentH = rightContent.getHeight();
+        if (contentH <= 0) return;
+        int desired = Math.min(contentH, maxH);
+        ViewGroup.LayoutParams lp = rightScroll.getLayoutParams();
+        if (lp.height != desired) {
+            lp.height = desired;
+            rightScroll.setLayoutParams(lp);
+            rightScroll.requestLayout();
+        }
+    }
+
+    private void reparentToRight(View child, ViewGroup parent) {
+        if (child == null) return;
+        ViewParent p = child.getParent();
+        if (p instanceof ViewGroup) ((ViewGroup) p).removeView(child);
+        parent.addView(child, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void selectRightTab(int idx) {
+        if (tabPanelFlight == null) return;
+        if (autoMode && idx != 2) idx = 2;
+        rightTab = idx;
+        styleSeg(tabPanelFlight, idx == 0);
+        styleSeg(tabPanelNav, idx == 1);
+        styleSeg(tabPanelMap, idx == 2);
+        if (panels != null) {
+            if (panels.flight != null) panels.flight.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+            if (panels.nav != null) panels.nav.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
+        }
+        if (rightMapSection != null) {
+            rightMapSection.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
+        }
+        if (rightScroll != null) rightScroll.scrollTo(0, 0);
+        ui.post(this::clampRightScroll);
+        ui.postDelayed(this::clampRightScroll, 80);
     }
 
     /** 绑定高度裁剪面板：点云地图（控制台/执行详情）共享同一裁剪状态，实时点云（已采点云/地图管理）共享同一裁剪状态。 */
@@ -747,19 +911,98 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         p.bind(v.getZMin(), v.getZMax(), v.getClipLo(), v.getClipHi(), v.isZClipActive());
     }
 
-    private void setMapFullscreen(boolean full) {
-        mapFullscreen = full;
-        if (full) {
-            if (topBar != null) topBar.setVisibility(View.GONE);
-            setOverlaysHidden(true);
-            if (clearHint != null) clearHint.setVisibility(View.GONE);
-        } else {
-            if (topBar != null) topBar.setVisibility(View.VISIBLE);
-            setOverlaysHidden(false);
+    /** 地图选项“大屏/小窗”：在视频左下小窗与主画面大屏之间切换当前地图/实时点云视图 */
+    private void toggleMapMainOrMini() {
+        if (viewMode == VIEW_CAM) {
+            expandMiniView();
+            return;
         }
-        if (tvMapFull != null) tvMapFull.setText(full ? "🗗 小窗" : "⛶ 全屏");
-        updateMapControlsVisibility();
+        if (viewMode == VIEW_LIVE) {
+            miniType = 2;
+        } else {
+            miniType = layerSel == 0 ? 1 : 0;
+        }
+        selectMiniType(miniType);
+        switchView(VIEW_CAM);
+    }
+
+    private void setupMiniWindow() {
+        panelMini = findViewById(R.id.panel_mini);
+        miniContent = findViewById(R.id.mini_content);
+        miniTabSat = findViewById(R.id.mini_tab_sat);
+        miniTabCloud = findViewById(R.id.mini_tab_cloud);
+        miniTabLive = findViewById(R.id.mini_tab_live);
+        miniCollapse = findViewById(R.id.mini_collapse);
+        TextView miniExpand = findViewById(R.id.mini_expand);
+        if (panelMini == null || miniContent == null) return;
+        moveViewToMini(flyMap);
+        moveViewToMini(cloudMap);
+        moveViewToMini(consoleLiveCloud);
+        miniTabSat.setOnClickListener(v -> selectMiniType(0));
+        miniTabCloud.setOnClickListener(v -> selectMiniType(1));
+        miniTabLive.setOnClickListener(v -> selectMiniType(2));
+        miniCollapse.setOnClickListener(v -> {
+            miniCollapsed = !miniCollapsed;
+            updateVideoLayers();
+        });
+        if (miniExpand != null) miniExpand.setOnClickListener(v -> expandMiniView());
+        if (flyMap != null) flyMap.setLayer(FlyMapView.LAYER_SATELLITE);
+        styleSeg(miniTabSat, true);
+        styleSeg(miniTabCloud, false);
+        styleSeg(miniTabLive, false);
+        if (miniCollapse != null) miniCollapse.setText("▾");
+    }
+
+    private void selectMiniType(int type) {
+        miniType = type;
+        styleSeg(miniTabSat, type == 0);
+        styleSeg(miniTabCloud, type == 1);
+        styleSeg(miniTabLive, type == 2);
+        if (type == 0 && flyMap != null) flyMap.setLayer(FlyMapView.LAYER_SATELLITE);
         updateVideoLayers();
+        if (type == 2 && ros2 != null && online) ros2.requestGridPcd();
+    }
+
+    /** 小窗放大：将当前小窗内容切到大屏主显示 */
+    private void expandMiniView() {
+        if (miniType == 0) {
+            layerSel = 1;
+            if (flyMap != null) flyMap.setLayer(layerSel);
+            switchView(VIEW_MAP);
+        } else if (miniType == 1) {
+            layerSel = 0;
+            switchView(VIEW_MAP);
+        } else {
+            switchView(VIEW_LIVE);
+        }
+    }
+
+    private void moveViewToMini(View v) {
+        if (v == null || miniContent == null) return;
+        ViewParent p = v.getParent();
+        if (p == miniContent) {
+            v.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+        if (p instanceof ViewGroup) ((ViewGroup) p).removeView(v);
+        miniContent.addView(v, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (v == cloudMap) cloudMap.setCompact(true);
+    }
+
+    private void moveViewToMain(View v) {
+        if (v == null) return;
+        ViewParent p = v.getParent();
+        if (p != pageConsole) {
+            if (p instanceof ViewGroup) ((ViewGroup) p).removeView(v);
+            ((FrameLayout) pageConsole).addView(v, 2, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            v.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (v == cloudMap) cloudMap.setCompact(false);
     }
 
     private void cycleMapViewMode() {
@@ -822,14 +1065,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
 
     private void updateMapControlsVisibility() {
-        if (mapControls == null) return;
-        boolean show = page == PAGE_CONSOLE && viewMode == VIEW_MAP && layerSel == 0
-                && (mapFullscreen || !overlaysHidden);
-        mapControls.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (zclipMap != null) zclipMap.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (topBar != null && page == PAGE_CONSOLE) {
-            topBar.setVisibility(mapFullscreen ? View.GONE : View.VISIBLE);
-        }
+        boolean show = page == PAGE_CONSOLE && !overlaysHidden;
+        if (panelRight != null) panelRight.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (mapControls != null) mapControls.setVisibility(View.VISIBLE);
+        // 高度裁剪默认收起，点击“高度裁剪”按钮展开
+        if (topBar != null) topBar.setVisibility(View.VISIBLE);
     }
 
     /** 分段按钮样式：选中态高亮+加粗（原型 .segm 激活样式） */
@@ -839,8 +1079,37 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
 
     private void refreshModeSegment() {
-        styleSeg(btnManual, !autoMode);
-        styleSeg(btnAuto, autoMode);
+        if (btnMode != null) {
+            btnMode.setText(autoMode ? R.string.auto : R.string.manual);
+        }
+    }
+
+    /** 切换手动/自动模式：同步按钮、右上页签可见性，并按需下发机载 MODE 指令 */
+    private void applyAutoMode(boolean auto, boolean sendCmd) {
+        if (autoMode == auto) return;
+        autoMode = auto;
+        syncWaypointsToCloud();
+        refreshModeSegment();
+        setAutoPanelsVisible(!autoMode);
+        if (sendCmd && ros2 != null) {
+            ros2.callRobotCommand(autoMode ? "MODE:auto" : "MODE:manual", null);
+        }
+    }
+
+    /** App 启动任务时临时切到自动模式；任务结束或终止后恢复手动 */
+    private void enterAutoForTask() {
+        if (autoMode) return;
+        autoByTask = true;
+        applyAutoMode(true, true);
+    }
+
+    private void leaveAutoAfterTask() {
+        if (!autoByTask) return;
+        autoByTask = false;
+        if (autoMode) {
+            applyAutoMode(false, true);
+            toast("任务结束：已切回手动操控");
+        }
     }
 
     /** 电量按钮高亮与遥测面板显隐联动（overlaysHidden 优先级更高） */
@@ -856,12 +1125,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         // 遥测面板额外受电量按钮开关控制
         panels.tele.setVisibility(hidden ? View.GONE
                 : (telePanelVisible ? View.VISIBLE : View.GONE));
-        panels.flight.setVisibility(v);
-        panels.nav.setVisibility(v);
         panels.service.setVisibility(v);
-        tvMapLayer.setVisibility(hidden ? View.GONE : (viewMode == VIEW_MAP ? View.VISIBLE : View.GONE));
-        clearHint.setVisibility(hidden && !mapFullscreen ? View.VISIBLE : View.GONE);
+        if (!hidden) selectRightTab(rightTab);
+        clearHint.setVisibility(hidden && viewMode == VIEW_CAM ? View.VISIBLE : View.GONE);
         updateMapControlsVisibility();
+        updateVideoLayers();
     }
 
     private void switchView(int mode) {
@@ -869,6 +1137,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         viewMode = mode;
         styleSeg(btnViewCam, mode == VIEW_CAM);
         styleSeg(btnViewMap, mode == VIEW_MAP);
+        styleSeg(btnViewLive, mode == VIEW_LIVE);
         if (mode == VIEW_MAP && navTmpMode && !overlaysHidden) {
             flyMap.setPickMode(layerSel != 0);
             cloudMap.setPickMode(layerSel == 0);
@@ -877,9 +1146,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             flyMap.setPickMode(false);
             cloudMap.setPickMode(false);
         }
-        // 画面页才拉 RTSP：切到地图完全关闭拉流（释放解码与网络），切回画面重新打开
+        // 仅视频画面页拉 RTSP：切到地图/实时点云大屏时关闭拉流，切回画面重新打开
         if (rtsp != null) {
-            if (wasCam && mode == VIEW_MAP) {
+            if (wasCam && mode != VIEW_CAM) {
                 rtspPlaying = false;
                 rtsp.stop();
             } else if (!wasCam && mode == VIEW_CAM) {
@@ -887,25 +1156,72 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 rtsp.start();
             }
         }
+        if (mode == VIEW_LIVE && ros2 != null && online) ros2.requestGridPcd();
         updateVideoLayers();
     }
 
     private void updateVideoLayers() {
         boolean cam = viewMode == VIEW_CAM;
         boolean map = viewMode == VIEW_MAP;
-        // 图层 3 = 点云地图：显示点云视图，其余图层显示航图
+        boolean live = viewMode == VIEW_LIVE;
         boolean cloud = map && layerSel == 0;
-        if (cloud) {
-            // 点云视图可见即请求机载重发点云（App 端 10s 防抖，服务端 2s 防抖）
-            ros2.requestPcdRefresh();
+
+        if (cam) {
+            // 视频页：三幅地图/点云视图统一停靠到左下角小窗，避免遮挡视频
+            moveViewToMini(flyMap);
+            moveViewToMini(cloudMap);
+            moveViewToMini(consoleLiveCloud);
+            if (miniType == 0 && flyMap != null && flyMap.getLayer() != FlyMapView.LAYER_SATELLITE) {
+                flyMap.setLayer(FlyMapView.LAYER_SATELLITE);
+            }
         }
-        flyMap.setVisibility(map && !cloud ? View.VISIBLE : View.GONE);
-        cloudMap.setVisibility(cloud ? View.VISIBLE : View.GONE);
+        if (panelMini != null) {
+            boolean showMini = cam && !overlaysHidden;
+            panelMini.setVisibility(showMini ? View.VISIBLE : View.GONE);
+            if (showMini) {
+                if (miniContent != null) {
+                    miniContent.setVisibility(miniCollapsed ? View.GONE : View.VISIBLE);
+                }
+                if (miniCollapse != null) miniCollapse.setText(miniCollapsed ? "▸" : "▾");
+                flyMap.setVisibility(miniType == 0 && !miniCollapsed ? View.VISIBLE : View.GONE);
+                cloudMap.setVisibility(miniType == 1 && !miniCollapsed ? View.VISIBLE : View.GONE);
+                if (consoleLiveCloud != null) {
+                    consoleLiveCloud.setVisibility(
+                            miniType == 2 && !miniCollapsed ? View.VISIBLE : View.GONE);
+                }
+                if (!miniCollapsed && miniType == 2 && ros2 != null && online) {
+                    ros2.requestGridPcd();
+                }
+            }
+        }
+        if (map) {
+            View target = cloud ? cloudMap : flyMap;
+            moveViewToMain(target);
+            target.setVisibility(View.VISIBLE);
+            View other = cloud ? flyMap : cloudMap;
+            other.setVisibility(View.GONE);
+            if (consoleLiveCloud != null) consoleLiveCloud.setVisibility(View.GONE);
+            if (cloud) {
+                // 点云视图可见即请求机载重发点云（App 端 10s 防抖，服务端 2s 防抖）
+                ros2.requestPcdRefresh();
+            }
+            if (tvMapLayer != null) {
+                tvMapLayer.setVisibility(overlaysHidden ? View.GONE : View.VISIBLE);
+                tvMapLayer.setText("🗺 " + (layerSel == 0 ? "点云地图" : flyMap.layerName()) + " ▾");
+            }
+        } else if (live) {
+            moveViewToMain(consoleLiveCloud);
+            if (consoleLiveCloud != null) consoleLiveCloud.setVisibility(View.VISIBLE);
+            flyMap.setVisibility(View.GONE);
+            cloudMap.setVisibility(View.GONE);
+            if (tvMapLayer != null) tvMapLayer.setVisibility(View.GONE);
+        } else {
+            if (tvMapLayer != null) tvMapLayer.setVisibility(View.GONE);
+        }
         // 始终保留播放器视图，缓冲/追帧时不切走，避免露出背景底图造成闪烁
         playerView.setVisibility(cam ? View.VISIBLE : View.GONE);
         videoPlaceholder.setVisibility(View.GONE);
-        tvMapLayer.setVisibility(map && !overlaysHidden ? View.VISIBLE : View.GONE);
-        if (map) tvMapLayer.setText("🗺 " + (layerSel == 0 ? "点云地图" : flyMap.layerName()) + " ▾");
+        if (tvMapFull != null) tvMapFull.setText(cam ? "⛶ 大屏" : "🗗 小窗");
         updateMapControlsVisibility();
     }
 
@@ -1047,8 +1363,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
         syncWaypointsToCloud();
         refreshModeSegment();
+        setupMiniWindow();
         // 默认自动模式：启动即隐藏飞行控制与指点飞行面板
         setAutoPanelsVisible(!autoMode);
+        ui.removeCallbacks(consoleLiveTick);
+        ui.postDelayed(consoleLiveTick, EXEC_GRID_REFRESH_MS);
     }
     private float tempX;
     private float tempY;
@@ -1100,15 +1419,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         float[] xs = new float[n];
         float[] ys = new float[n];
         float[] heads = new float[n];
+        float[] zs = new float[n];
         String[] labels = new String[n];
         for (int i = 0; i < n; i++) {
             TaskItem.Point p = task.points.get(i);
             xs[i] = p.x;
             ys[i] = p.y;
             heads[i] = p.w;
+            zs[i] = p.height;
             labels[i] = p.name;
         }
-        cloudMap.setWaypoints(xs, ys, labels, heads);
+        cloudMap.setWaypoints(xs, ys, labels, heads, zs);
     }
     private Telemetry latestTelemetry;
     private void setupCollapse(final TextView toggle, final View panel, final String name) {
@@ -1143,13 +1464,32 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         toggle.setTag(collapsed);
         toggle.setText(collapsed ? "↧展开" : "↖收起");
+        // 右侧两个面板收起时同步收窄宽度，避免遮挡画面
+        if (panel == panelRight) {
+            ViewGroup.LayoutParams lp = panel.getLayoutParams();
+            int w = dp(collapsed ? 170 : 380);
+            if (lp.width != w) {
+                lp.width = w;
+                panel.setLayoutParams(lp);
+            }
+        } else if (panels != null && panel == panels.tele) {
+            ViewGroup.LayoutParams lp = panel.getLayoutParams();
+            int w = dp(collapsed ? 170 : 345);
+            if (lp.width != w) {
+                lp.width = w;
+                panel.setLayoutParams(lp);
+            }
+        }
+        ui.post(this::clampRightScroll);
     }
 
-    /** 自动模式隐藏飞行控制与指点飞行面板（整栏隐藏），手动模式显示 */
+    /** 自动模式仅保留地图选项页签，手动模式显示飞行控制/指点飞行/地图选项三个页签 */
     private void setAutoPanelsVisible(boolean visible) {
         int v = visible ? View.VISIBLE : View.GONE;
-        panels.flight.setVisibility(v);
-        panels.nav.setVisibility(v);
+        if (tabPanelFlight != null) tabPanelFlight.setVisibility(v);
+        if (tabPanelNav != null) tabPanelNav.setVisibility(v);
+        if (!visible && rightTab != 2) rightTab = 2;
+        selectRightTab(rightTab);
     }
 
     private float currentNavHeight() {
@@ -1392,28 +1732,51 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         detailName.setText(t.name);
         detailStatus.setText(t.status);
         applyBadge(detailStatus, t.status);
+        String sourceLine = "";
+        if (t.platform) {
+            sourceLine = t.buildMap ? "\n来源：平台下发建图（可离线执行）"
+                    : "\n来源：平台下发（只读）";
+        }
         detailInfo.setText("任务编号：" + t.id
                 + "\n类型：" + t.type
                 + "\n方案：" + t.scheme
-                + (t.platform ? "\n来源：平台下发（只读）" : "")
+                + sourceLine
                 + "\n创建时间：" + t.createdAt);
 
         StringBuilder points = new StringBuilder();
         for (TaskItem.Point p : t.points) {
             points.append(p.done ? "✓ " : "○ ").append(p.name).append("    ");
         }
-        detailPoints.setText("航点 " + t.donePoints() + "/" + t.totalPoints() + "：" + points.toString().trim());
-        detailPoints.setVisibility(View.VISIBLE);
+        if (t.buildMap && t.points.isEmpty()) {
+            detailPoints.setText("建图任务：执行时由遥控器操作起飞/降落，完成后保存点云并在联网后自动上传平台");
+            detailPoints.setVisibility(View.VISIBLE);
+        } else {
+            detailPoints.setText("航点 " + t.donePoints() + "/" + t.totalPoints() + "：" + points.toString().trim());
+            detailPoints.setVisibility(View.VISIBLE);
+        }
 
         boolean running = "执行中".equals(t.status);
-        if (t.platform) {
-            // 平台下发任务：由平台控制执行与状态，App 仅只读展示
+        if (t.buildMap) {
+            // 平台建图任务：允许 App 离线执行；完成后本地保存，联网自动上传平台
+            btnTaskStart.setText(running ? "执行中" : "离线建图");
+            btnTaskStart.setVisibility(running ? View.GONE : View.VISIBLE);
+            btnTaskStop.setVisibility(running ? View.VISIBLE : View.GONE);
+            if (btnTaskDelete != null) btnTaskDelete.setVisibility(View.GONE);
+            String hint = "平台建图任务：可离线执行，完成后保存点云，联网后自动上传平台";
+            if ("已完成".equals(t.status)) hint = "建图已完成并已上传平台";
+            else if ("待上传".equals(t.status)) hint = "离线建图已完成，点云已保存，联网后自动上传平台";
+            detailHint.setText(hint);
+            detailHint.setVisibility(View.VISIBLE);
+        } else if (t.platform) {
+            // 平台下发巡航任务：由平台控制执行与状态，App 仅只读展示
+            btnTaskStart.setText("开始任务");
             btnTaskStart.setVisibility(View.GONE);
             btnTaskStop.setVisibility(View.GONE);
             if (btnTaskDelete != null) btnTaskDelete.setVisibility(View.GONE);
             detailHint.setText("平台下发任务：由平台控制执行，App 仅显示状态");
             detailHint.setVisibility(View.VISIBLE);
         } else {
+            btnTaskStart.setText("开始任务");
             btnTaskStart.setVisibility(running ? View.GONE : View.VISIBLE);
             btnTaskStop.setVisibility(running ? View.VISIBLE : View.GONE);
             if (btnTaskDelete != null) btnTaskDelete.setVisibility(View.VISIBLE);
@@ -1436,6 +1799,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         } else if ("待执行".equals(status)) {
             bg = R.drawable.bg_badge_orange;
             color = 0xFFB54708;
+        } else if ("待上传".equals(status)) {
+            bg = R.drawable.bg_badge_orange;
+            color = 0xFFB54708;
         }
         tv.setBackgroundResource(bg);
         tv.setTextColor(color);
@@ -1443,6 +1809,33 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     private void startSelectedTask() {
         if (selectedTask == null) return;
+        if (selectedTask.buildMap) {
+            if (!online) {
+                detailHint.setText("设备未连接，无法执行建图任务");
+                detailHint.setVisibility(View.VISIBLE);
+                return;
+            }
+            selectedTask.status = "执行中";
+            selectedTask.paused = false;
+            refreshFilters();
+            refreshTasks();
+            enterAutoForTask();
+            // 离线执行平台建图任务：只依赖机载映射服务，不依赖平台网络
+            ros2.callRobotCommand("MAP:EXEC:" + selectedTask.id, (ok, msg) -> runOnUiThread(() -> {
+                if (!ok) {
+                    selectedTask.status = "待执行";
+                    detailHint.setText("建图启动失败：" + msg);
+                    detailHint.setVisibility(View.VISIBLE);
+                    refreshFilters();
+                    refreshTasks();
+                    toast("建图启动失败：" + msg);
+                } else {
+                    showExec(selectedTask);
+                    toast("建图任务已开始：" + selectedTask.name);
+                }
+            }));
+            return;
+        }
         if (selectedTask.platform) {
             detailHint.setText("平台下发任务由平台控制执行，App 仅查看状态");
             detailHint.setVisibility(View.VISIBLE);
@@ -1462,6 +1855,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         selectedTask.status = "执行中";
         selectedTask.paused = false;
         for (TaskItem.Point p : selectedTask.points) p.done = false;
+        enterAutoForTask();
         // 独立于平台：仅通过机载 robot_app_service 启动本地任务，跑完仅机载本地归档
         ros2.callRobotCommand("TASK:EXEC:" + buildTaskExecJson(selectedTask), (ok, msg) -> {
             if (!ok) toast("任务启动失败：" + msg);
@@ -1499,6 +1893,16 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     private void stopSelectedTask() {
         if (selectedTask == null) return;
+        if (selectedTask.buildMap) {
+            ros2.callRobotCommand("MAP:STOP", null);
+            selectedTask.status = "异常";
+            selectedTask.paused = false;
+            refreshFilters();
+            refreshTasks();
+            leaveAutoAfterTask();
+            toast("建图任务已停止");
+            return;
+        }
         if (selectedTask.platform) {
             detailHint.setText("平台下发任务由平台控制，App 仅查看状态");
             detailHint.setVisibility(View.VISIBLE);
@@ -1510,6 +1914,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         selectedTask.paused = false;
         refreshFilters();
         refreshTasks();
+        leaveAutoAfterTask();
         toast("任务已终止");
     }
 
@@ -1912,16 +2317,18 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         int n = quickPicked.size();
         float[] xs = new float[n];
         float[] ys = new float[n];
+        float[] zs = new float[n];
         String[] labels = new String[n];
         float[] heads = new float[n];
         for (int i = 0; i < n; i++) {
             TaskItem.Point p = quickPicked.get(i);
             xs[i] = p.x;
             ys[i] = p.y;
+            zs[i] = p.height;
             labels[i] = String.format(Locale.US, "%s %.1fm", p.name, p.height);
             heads[i] = p.w;
         }
-        quickTaskMap.setWaypoints(xs, ys, labels, heads);
+        quickTaskMap.setWaypoints(xs, ys, labels, heads, zs);
     }
 
     /** 选择 Web 航点 JSON 文件后读取并导入（后台读文件，主线程应用到现场建任务） */
@@ -2482,25 +2889,42 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         execTask = task;
         execPaused = task.paused;
-        // 作业地图页签：加载任务航点（PointCloudMapView 内按顺序虚线连接）并复用已收到的点云地图
+        // 作业地图页签：加载任务航点（含 Z 高度）并加载任务关联的点云地图归档
         int nWp = task.points.size();
         if (nWp > 0) {
             float[] wpXs = new float[nWp];
             float[] wpYs = new float[nWp];
+            float[] wpZs = new float[nWp];
             String[] wpLabels = new String[nWp];
             float[] wpHeads = new float[nWp];
             for (int i = 0; i < nWp; i++) {
                 TaskItem.Point p = task.points.get(i);
                 wpXs[i] = p.x;
                 wpYs[i] = p.y;
+                wpZs[i] = p.height;
                 wpLabels[i] = p.name;
                 wpHeads[i] = p.w;
             }
-            execMap.setWaypoints(wpXs, wpYs, wpLabels, wpHeads);
+            execMap.setWaypoints(wpXs, wpYs, wpLabels, wpHeads, wpZs);
         } else {
             execMap.setWaypoints(null, null, null);
         }
-        if (lastPcdCloud != null) {
+        // 按任务关联地图加载点云；无关联地图时回退当前默认地图点云
+        String mapMd5 = task.mapId;
+        if (mapMd5 != null && mapMd5.matches("[0-9a-fA-F]{32}")) {
+            execMapTaskMapActive = true;
+            execMap.setCloud(null, 0);
+            ros2.callRobotCommand("MAP:FILE:GET:" + mapMd5, (ok, msg) -> runOnUiThread(() -> {
+                if (!ok) {
+                    execMapTaskMapActive = false;
+                    if (execTask == task) {
+                        execMap.setCloud(lastPcdCloud, lastPcdCount);
+                        toast("任务地图加载失败：" + msg);
+                    }
+                }
+            }));
+        } else {
+            execMapTaskMapActive = false;
             execMap.setCloud(lastPcdCloud, lastPcdCount);
         }
         if (cloudMap != null && cloudMap.hasCloud()) {
@@ -2529,6 +2953,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
 
     private void hideExec() {
+        execMapTaskMapActive = false;
         execOverlay.setVisibility(View.GONE);
         if (execRtsp != null) execRtsp.stop();
         syncExecLive();
@@ -2582,6 +3007,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     private void toggleExecPause() {
         if (execTask == null) return;
+        if (execTask.buildMap) {
+            toast("建图任务不支持暂停/恢复");
+            return;
+        }
         if (execTask.platform) {
             toast("平台任务由平台控制，App 不可暂停/恢复");
             return;
@@ -2904,11 +3333,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
         mapList.setLayoutManager(new LinearLayoutManager(this));
         mapAdapter = new MapListAdapter();
-        mapAdapter.setOnMapClickListener(this::selectMap);
+        mapAdapter.setOnMapClickListener(this::onMapItemClicked);
         mapList.setAdapter(mapAdapter);
 
         pageMaps.findViewById(R.id.btn_map_build).setOnClickListener(v -> startMapBuild());
         pageMaps.findViewById(R.id.btn_map_refresh).setOnClickListener(v -> loadMapList());
+        View mapCleanBtn = pageMaps.findViewById(R.id.btn_map_clean);
+        if (mapCleanBtn != null) mapCleanBtn.setOnClickListener(v -> showBuildStoreCleanDialog());
         pageMaps.findViewById(R.id.btn_map_default).setOnClickListener(v -> setDefaultMap());
         pageMaps.findViewById(R.id.btn_map_detail).setOnClickListener(v -> showMapDetail());
         pageMaps.findViewById(R.id.btn_map_delete).setOnClickListener(v -> confirmDeleteMap());
@@ -3020,15 +3451,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         float[] xs = new float[n];
         float[] ys = new float[n];
         float[] hs = new float[n];
+        float[] zs = new float[n];
         String[] labels = new String[n];
         for (int i = 0; i < n; i++) {
             TaskItem.Point p = mapMarkPicked.get(i);
             xs[i] = p.x;
             ys[i] = p.y;
             hs[i] = p.w;
+            zs[i] = p.height;
             labels[i] = p.name;
         }
-        mapWpMap.setWaypoints(xs, ys, labels, hs);
+        mapWpMap.setWaypoints(xs, ys, labels, hs, zs);
     }
 
     private void refreshMapMarkInfo() {
@@ -3307,6 +3740,14 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                         toast(ok ? "已删除地图：" + m.name
                                 : "删除失败：" + msg2);
                         if (ok) {
+                            // 本地缓存跟随地图管理删除
+                            deleteCachedMap(m.md5);
+                            boolean wasHome = m.md5.equals(homeMapMd5);
+                            if (wasHome) {
+                                homeMapMd5 = null;
+                                saveHomeMapMd5(null);
+                                clearHomeMapCloud();
+                            }
                             if (selectedMap != null && selectedMap.md5.equals(m.md5)) {
                                 selectedMap = null;
                                 if (mapImgBitmap != null) {
@@ -3314,6 +3755,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                                     if (ivMapImgRef != null) ivMapImgRef.setImageDrawable(null);
                                 }
                                 if (tvMapDetail != null) tvMapDetail.setText("");
+                            }
+                            // 删除的是首页当前地图：自动切换到剩余地图首张
+                            if (wasHome) {
+                                MapItem next = null;
+                                for (MapItem x : mapItems) {
+                                    if (!x.md5.equals(m.md5)) { next = x; break; }
+                                }
+                                if (next != null) {
+                                    selectMap(next);
+                                    activateHomeMap(next);
+                                }
                             }
                             loadMapList();
                         }
@@ -3347,6 +3799,81 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private void hideMapDetail() {
         if (mapCloudOverlay != null) mapCloudOverlay.setVisibility(View.GONE);
         mapDetailActive = false;
+    }
+
+    /** 手动清理机载已存建图点云（分片/压缩点云/栅格图），释放磁盘空间。 */
+    private void showBuildStoreCleanDialog() {
+        if (ros2 == null || !ros2.isOnline()) {
+            toast("链路未连接，无法读取已存点云");
+            return;
+        }
+        ros2.callRobotCommand("BUILD:STORE:LIST", (ok, msg) -> runOnUiThread(() -> {
+            if (!ok) {
+                toast("读取已存点云失败：" + msg);
+                return;
+            }
+            JSONArray arr;
+            try {
+                arr = new JSONArray(msg);
+            } catch (Exception e) {
+                toast("解析已存点云列表失败");
+                return;
+            }
+            if (arr.length() == 0) {
+                toast("暂无可清理的建图点云数据");
+                return;
+            }
+            final List<JSONObject> entries = new ArrayList<>();
+            final List<String> labelList = new ArrayList<>();
+            long total = 0;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                entries.add(o);
+                long sz = o.optLong("size_bytes", 0);
+                total += sz;
+                String up = o.optString("upload_status", "");
+                String state;
+                if ("uploaded".equals(up)) state = "已上传";
+                else if ("pending_upload".equals(up)) state = "待上传/未执行";
+                else if ("not_upload".equals(up)) state = "本地建图";
+                else state = up.isEmpty() ? "—" : up;
+                labelList.add(String.format(Locale.US, "%s\n%s · %.2f MB · %s",
+                        o.optString("map_name", o.optString("task_id", "")),
+                        o.optString("task_id", ""), sz / 1048576.0, state));
+            }
+            final CharSequence[] labels = labelList.toArray(new CharSequence[0]);
+            new AlertDialog.Builder(this)
+                    .setTitle(String.format(Locale.US, "已存建图点云（共 %.2f MB）",
+                            total / 1048576.0))
+                    .setItems(labels, (d, which) -> {
+                        JSONObject o = entries.get(which);
+                        String tid = o.optString("task_id", "");
+                        confirmCleanBuildStore(tid, o.optString("map_name", tid), false);
+                    })
+                    .setPositiveButton("全部清理", (d, w) ->
+                            confirmCleanBuildStore("", "全部已存建图点云数据", true))
+                    .setNegativeButton("取消", null)
+                    .show();
+        }));
+    }
+
+    private void confirmCleanBuildStore(String taskId, String name, boolean cleanAll) {
+        new AlertDialog.Builder(this)
+                .setTitle("确认清理")
+                .setMessage(cleanAll
+                        ? "将删除机载已保存的全部建图点云分片、压缩点云和栅格图，释放磁盘空间。已归档地图和采集数据不受影响。"
+                        : "将删除该任务的建图点云分片、压缩点云和栅格图：\n" + name
+                        + "\n已归档地图和采集数据不受影响。")
+                .setPositiveButton("清理", (d, w) -> {
+                    String cmd = cleanAll ? "BUILD:STORE:CLEAN" : "BUILD:STORE:DEL:" + taskId;
+                    ros2.callRobotCommand(cmd, (ok, msg) -> runOnUiThread(() -> {
+                        toast(ok ? msg : "清理失败：" + msg);
+                        if (ok) loadMapList();
+                    }));
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /** 发起建图任务（MAP:START[:<名称>]，机载受理后事件经 /robot_app/task_event 回传）。 */
@@ -3397,11 +3924,19 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (mapTvSummary != null) {
                 mapTvSummary.setText("共 " + mapItems.size() + " 张");
             }
-            // 同步选中态：原选中项在新列表中找回，否则默认选中第一张（详情栏默认展示栅格图与原点）
+            // 同步首页点云与本地缓存：跟随机载当前默认地图，清理已删除地图的缓存
+            syncHomeMapFromList();
+            pruneMapCache();
+            // 同步选中态：原选中项在新列表中找回，否则优先选中当前默认地图
             MapItem keep = null;
             if (selectedMap != null) {
                 for (MapItem m : mapItems) {
                     if (m.md5.equals(selectedMap.md5)) { keep = m; break; }
+                }
+            }
+            if (keep == null) {
+                for (MapItem m : mapItems) {
+                    if (m.active) { keep = m; break; }
                 }
             }
             if (keep == null && !mapItems.isEmpty()) keep = mapItems.get(0);
@@ -3489,12 +4024,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     /* ---------------- 页面切换 ---------------- */
 
     private void showPage(int target) {
-        if (target != PAGE_CONSOLE && mapFullscreen) {
-            mapFullscreen = false;
-            if (topBar != null) topBar.setVisibility(View.VISIBLE);
-            setOverlaysHidden(false);
-            if (tvMapFull != null) tvMapFull.setText("⛶ 全屏");
-        }
         page = target;
         pageConsole.setVisibility(target == PAGE_CONSOLE ? View.VISIBLE : View.GONE);
         pageTasks.setVisibility(target == PAGE_TASKS ? View.VISIBLE : View.GONE);
@@ -3510,16 +4039,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         btnTasks.setBackgroundResource(target == PAGE_TASKS ? R.drawable.bg_btn_primary : R.drawable.bg_chip);
         btnMedia.setBackgroundResource(target == PAGE_MEDIA ? R.drawable.bg_btn_primary : R.drawable.bg_chip);
         btnMaps.setBackgroundResource(target == PAGE_MAPS ? R.drawable.bg_btn_primary : R.drawable.bg_chip);
-        // 地图管理入口：任务管理、地图管理、采集数据页均显示（首页操控台不显示）
-        btnMaps.setVisibility(target == PAGE_TASKS || target == PAGE_MEDIA
-                || target == PAGE_MAPS ? View.VISIBLE : View.GONE);
-        // 顶栏自适应：画面/地图、手动/自动为操控台专属，其余页面隐藏
+        // 地图管理入口：所有页面均显示（顶部布局已压缩以完整显示）
+        btnMaps.setVisibility(View.VISIBLE);
+        // 顶栏自适应：画面/地图、模式按钮为操控台专属，其余页面隐藏
         boolean console = target == PAGE_CONSOLE;
         int barVisibility = console ? View.VISIBLE : View.GONE;
         btnViewCam.setVisibility(barVisibility);
         btnViewMap.setVisibility(barVisibility);
-        btnManual.setVisibility(barVisibility);
-        btnAuto.setVisibility(barVisibility);
+        btnViewLive.setVisibility(barVisibility);
+        btnMode.setVisibility(barVisibility);
         if (target == PAGE_TASKS) refreshTasks();
         if (target == PAGE_MAPS) loadMapList();
         if (target == PAGE_MEDIA) {
@@ -3652,14 +4180,207 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     public void onPcdMapLoaded(float[] xyz, int count) {
         runOnUiThread(() -> {
             if (destroyFlag) return;
-            lastPcdCloud = count > 0 ? xyz : null;
-            lastPcdCount = count;
-            cloudMap.setCloud(xyz, count);
-            execMap.setCloud(xyz, count);
-            if (quickTaskMap != null) quickTaskMap.setCloud(xyz, count);
-            syncMapZClipToOthers();
-            refreshAllZPanels();
+            applyHomeCloud(xyz, count);
+            cacheHomeMapAsync(homeMapMd5, xyz, count);
         });
+    }
+
+    /** 应用首页地图点云（同时同步现场建任务/执行详情默认地图） */
+    private void applyHomeCloud(float[] xyz, int count) {
+        lastPcdCloud = count > 0 ? xyz : null;
+        lastPcdCount = count;
+        cloudMap.setCloud(xyz, count);
+        if (!execMapTaskMapActive) execMap.setCloud(xyz, count);
+        if (quickTaskMap != null) quickTaskMap.setCloud(xyz, count);
+        syncMapZClipToOthers();
+        refreshAllZPanels();
+    }
+
+    private void clearHomeMapCloud() {
+        lastPcdCloud = null;
+        lastPcdCount = 0;
+        cloudMap.setCloud(null, 0);
+        if (!execMapTaskMapActive) execMap.setCloud(null, 0);
+        if (quickTaskMap != null) quickTaskMap.setCloud(null, 0);
+        syncMapZClipToOthers();
+        refreshAllZPanels();
+    }
+
+    // ---------------- 首页点云地图本地缓存 / 切换 / 随地图删除 ----------------
+
+    private File mapCacheFile(String md5) {
+        return new File(new File(getFilesDir(), MAP_CACHE_DIR), md5 + ".bin");
+    }
+
+    private void saveHomeMapMd5(String md5) {
+        SharedPreferences sp = getSharedPreferences(MAP_CACHE_PREF, MODE_PRIVATE);
+        if (md5 == null || md5.isEmpty()) {
+            sp.edit().remove("current_md5").apply();
+        } else {
+            sp.edit().putString("current_md5", md5.toLowerCase(Locale.US)).apply();
+        }
+    }
+
+    /** App 启动时优先加载本地缓存的首页点云地图（离线可用，等待机载刷新后再覆盖）。 */
+    private void restoreHomeMapCache() {
+        SharedPreferences sp = getSharedPreferences(MAP_CACHE_PREF, MODE_PRIVATE);
+        String md5 = sp.getString("current_md5", "");
+        if (md5 == null || !md5.matches("[0-9a-fA-F]{32}")) return;
+        homeMapMd5 = md5.toLowerCase(Locale.US);
+        loadCachedHomeMap(homeMapMd5);
+    }
+
+    /** 读取本地缓存点云并渲染到首页地图；文件不存在返回 false。 */
+    private boolean loadCachedHomeMap(String md5) {
+        if (md5 == null || !md5.matches("[0-9a-fA-F]{32}")) return false;
+        final String key = md5.toLowerCase(Locale.US);
+        final File f = mapCacheFile(key);
+        if (!f.isFile() || f.length() < 4) return false;
+        new Thread(() -> {
+            float[] xyz = null;
+            int count = 0;
+            try (DataInputStream in = new DataInputStream(
+                    new BufferedInputStream(new FileInputStream(f)))) {
+                int n = in.readInt();
+                if (n > 0 && n <= 2000000) {
+                    float[] arr = new float[n * 3];
+                    for (int i = 0; i < arr.length; i++) arr[i] = in.readFloat();
+                    xyz = arr;
+                    count = n;
+                }
+            } catch (Exception e) {
+                xyz = null;
+                count = 0;
+            }
+            final float[] fxyz = xyz;
+            final int fcount = count;
+            runOnUiThread(() -> {
+                if (destroyFlag) return;
+                if (homeMapMd5 == null || !homeMapMd5.equals(key)) return;
+                if (fxyz != null && fcount > 0) {
+                    applyHomeCloud(fxyz, fcount);
+                }
+            });
+        }, "load-home-map-cache").start();
+        return true;
+    }
+
+    /** 将首页收到的点云按地图 MD5 写入本地缓存（后台线程）。 */
+    private void cacheHomeMapAsync(String md5, float[] xyz, int count) {
+        if (md5 == null || !md5.matches("[0-9a-fA-F]{32}") || xyz == null || count <= 0) return;
+        final String key = md5.toLowerCase(Locale.US);
+        final float[] data = xyz;
+        final int n = count;
+        new Thread(() -> {
+            File dir = new File(getFilesDir(), MAP_CACHE_DIR);
+            if (!dir.exists() && !dir.mkdirs()) return;
+            File tmp = new File(dir, key + ".bin.tmp");
+            File dst = new File(dir, key + ".bin");
+            try (DataOutputStream out = new DataOutputStream(
+                    new BufferedOutputStream(new FileOutputStream(tmp)))) {
+                out.writeInt(n);
+                int total = Math.min(n * 3, data.length);
+                for (int i = 0; i < total; i++) out.writeFloat(data[i]);
+                out.flush();
+            } catch (Exception e) {
+                tmp.delete();
+                return;
+            }
+            if (dst.exists()) dst.delete();
+            if (!tmp.renameTo(dst)) tmp.delete();
+        }, "cache-home-map").start();
+    }
+
+    private void deleteCachedMap(String md5) {
+        if (md5 == null || md5.isEmpty()) return;
+        File dir = new File(getFilesDir(), MAP_CACHE_DIR);
+        mapCacheFile(md5).delete();
+        new File(dir, md5 + ".bin.tmp").delete();
+    }
+
+    /** 地图列表变化后删除已不在机载地图列表中的本地缓存（跟随地图管理删除）。 */
+    private void pruneMapCache() {
+        final Set<String> valid = new HashSet<>();
+        for (MapItem m : mapItems) {
+            if (m.md5 != null) valid.add(m.md5.toLowerCase(Locale.US));
+        }
+        new Thread(() -> {
+            File dir = new File(getFilesDir(), MAP_CACHE_DIR);
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            for (File f : files) {
+                String n = f.getName();
+                if (n.endsWith(".bin")) {
+                    String key = n.substring(0, n.length() - 4).toLowerCase(Locale.US);
+                    if (!valid.contains(key)) f.delete();
+                } else if (n.endsWith(".tmp")) {
+                    f.delete();
+                }
+            }
+        }, "prune-map-cache").start();
+    }
+
+    /** 机载地图列表返回后，同步首页当前地图与本地缓存。 */
+    private void syncHomeMapFromList() {
+        MapItem active = null;
+        for (MapItem m : mapItems) {
+            if (m.active) { active = m; break; }
+        }
+        if (active == null) {
+            if (mapItems.isEmpty()) {
+                homeMapMd5 = null;
+                saveHomeMapMd5(null);
+                clearHomeMapCloud();
+            }
+            return;
+        }
+        String target = active.md5.toLowerCase(Locale.US);
+        boolean changed = homeMapMd5 != null && !homeMapMd5.equals(target);
+        String previous = homeMapMd5;
+        homeMapMd5 = target;
+        saveHomeMapMd5(target);
+        if (loadCachedHomeMap(target)) return;
+        if (changed) {
+            // 切换了默认地图且暂无新缓存：先清空旧图，等待机载下发后缓存
+            clearHomeMapCloud();
+        } else if (lastPcdCloud != null && lastPcdCount > 0
+                && (previous == null || previous.equals(target))) {
+            // 启动时 pcd_map 先到、地图列表后到：补写缓存
+            cacheHomeMapAsync(target, lastPcdCloud, lastPcdCount);
+        }
+    }
+
+    /** 地图管理点击某一项：切换到该地图作为首页点云地图并更新本地缓存。 */
+    private void onMapItemClicked(MapItem m) {
+        selectMap(m);
+        activateHomeMap(m);
+    }
+
+    private void activateHomeMap(MapItem m) {
+        if (m == null) return;
+        final String old = homeMapMd5;
+        final String target = m.md5.toLowerCase(Locale.US);
+        homeMapMd5 = target;
+        saveHomeMapMd5(target);
+        boolean hasCache = loadCachedHomeMap(target);
+        if (!hasCache) clearHomeMapCloud();
+        if (ros2 == null || !online) {
+            toast(hasCache ? "离线显示本地缓存点云：" + m.name
+                    : "离线且该地图暂无本地缓存");
+            return;
+        }
+        ros2.callRobotCommand("MAP:SELECT:" + target, (ok, msg) -> runOnUiThread(() -> {
+            if (ok) {
+                toast("首页点云地图已切换：" + m.name);
+            } else {
+                toast("切换点云地图失败：" + msg);
+                if (homeMapMd5 != null && homeMapMd5.equals(target)) {
+                    homeMapMd5 = old;
+                    saveHomeMapMd5(old);
+                    if (old != null && !loadCachedHomeMap(old)) clearHomeMapCloud();
+                }
+            }
+        }));
     }
 
     /** /robot_app/grid_pcd 汇齐后的已采点云：填充执行详情「已采点云」页签与地图管理实时点云 */
@@ -3668,6 +4389,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         runOnUiThread(() -> {
             if (destroyFlag) return;
             execCloud.setCloud(xyz, count);
+            if (consoleLiveCloud != null) consoleLiveCloud.setCloud(xyz, count);
             if (mapLiveOverlay != null
                     && mapLiveOverlay.getVisibility() == View.VISIBLE) {
                 mapLiveCloud.setCloud(xyz, count);
@@ -3715,6 +4437,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 mapCloudBar.setProgress(received);
                 mapCloudBar.setVisibility(View.VISIBLE);
             }
+            if (execMapTaskMapActive && execMap != null) {
+                execMap.setPcdProgress(received, total);
+            }
         });
     }
 
@@ -3740,6 +4465,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 } else {
                     mapCloudProgress.setText("点云数据为空");
                 }
+            }
+            if (execMapTaskMapActive) {
+                execMapTaskMapActive = false;
+                if (count > 0) {
+                    execMap.setCloud(xyz, count);
+                } else {
+                    execMap.setCloud(lastPcdCloud, lastPcdCount);
+                    toast("任务关联地图点云为空");
+                }
+                syncMapZClipToOthers();
+                refreshAllZPanels();
             }
         });
     }
@@ -3851,6 +4587,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             cloudMap.setPlanPath(null, null);
             if (execMap != null) execMap.setPlanPath(null, null);
             syncWaypointsToCloud();
+            leaveAutoAfterTask();
         } else if ("ABORTED".equals(e) || "CANCELED".equals(e)
                 || "REJECTED".equals(e) || "GOAL_UNREACHABLE".equals(e)) {
             task.status = "异常";
@@ -3858,6 +4595,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             cloudMap.setPlanPath(null, null);
             if (execMap != null) execMap.setPlanPath(null, null);
             syncWaypointsToCloud();
+            leaveAutoAfterTask();
         } else if ("STARTED".equals(e) || "ACCEPTED".equals(e)
                 || "IN_PROGRESS".equals(e) || "RESUMED".equals(e)) {
             task.status = "执行中";
@@ -3902,6 +4640,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 // 断线重连后同步一次机载任务列表与平台任务最新状态
                 loadTasksFromDevice(true);
                 syncAvoidConfigFromDevice();
+                // 同步机载当前默认地图与首页本地缓存
+                loadMapList();
                 chipOnline.setText(R.string.online);
                 chipOnline.setBackgroundResource(R.drawable.bg_chip_ok);
                 chipOnline.setTextColor(0xFF6CE9A6);

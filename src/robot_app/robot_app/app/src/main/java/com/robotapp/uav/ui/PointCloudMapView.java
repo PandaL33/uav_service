@@ -58,6 +58,7 @@ public class PointCloudMapView extends View {
     private float deviceWx, deviceWy;
     private boolean deviceMeters;
     private float[] wpNX, wpNY;
+    private float[] wpZ;
     private String[] wpLabels;
     private float[] wpHeads;
     /** 航点三角标记复用路径（箭头方向 = 航向角） */
@@ -102,6 +103,15 @@ public class PointCloudMapView extends View {
     // 多指手势状态：双指拖动平移，单指拖动旋转
     private boolean multiTouch;
     private boolean hasMulti;
+    /** 小窗紧凑模式：隐藏 HUD 文案，避免遮挡点云 */
+    private boolean compact;
+
+    public void setCompact(boolean c) {
+        if (compact == c) return;
+        compact = c;
+        dirty = true;
+        invalidate();
+    }
     private float lastMultiX, lastMultiY;
 
     // /robot_app/pcd_map 分块接收进度：pcdRecv >= 0 且未收齐时绘制进度条，收齐后 setCloud 复位
@@ -186,8 +196,9 @@ public class PointCloudMapView extends View {
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 if (multiTouch) return true;
                 // 单指旋转：dx 横向偏航、dy 纵向俯仰（distanceX/Y = 旧点-新点，取反向使画面跟随手指）
+                // 俯仰允许 0°（水平视角）~90°（正俯视）
                 yawDeg -= dx * 0.35f;
-                elevDeg = Math.max(15f, Math.min(90f, elevDeg - dy * 0.25f));
+                elevDeg = Math.max(0f, Math.min(90f, elevDeg - dy * 0.25f));
                 dirty = true;
                 invalidate();
                 return true;
@@ -581,50 +592,63 @@ public class PointCloudMapView extends View {
 
     /** 同步已标注航点列表（归一化坐标 + 名称），在点云上以红色三角渲染（航向默认 0°） */
     public void setWaypoints(float[] xs, float[] ys, String[] labels) {
-        setWaypoints(xs, ys, labels, null);
+        setWaypoints(xs, ys, labels, null, null);
     }
 
     /** 同步已标注航点列表（含航向角，度），三角形箭头方向即航向角 */
     public void setWaypoints(float[] xs, float[] ys, String[] labels, float[] heads) {
+        setWaypoints(xs, ys, labels, heads, null);
+    }
+
+    /** 同步已标注航点列表（含航向角与 Z 高度米），航点按三维坐标投影 */
+    public void setWaypoints(float[] xs, float[] ys, String[] labels, float[] heads, float[] zs) {
         wpCount = xs != null ? xs.length : 0;
         wpNX = xs;
         wpNY = ys;
         wpLabels = labels;
         wpHeads = heads;
+        wpZ = zs;
         invalidate();
     }
 
     /** 航向角（罗盘，0°=北）在屏幕上的旋转角：使向上三角指向航向方向。 */
-    private float screenHeadingRotation(float wx, float wy, float headingDeg) {
+    private float screenHeadingRotation(float wx, float wy, float wz, float headingDeg) {
         float sx = projX(wx, wy);
-        float sy = projY(wx, wy, 0f);
+        float sy = projY(wx, wy, wz);
         double h = Math.toRadians(headingDeg);
         float ex = projX(wx + (float) Math.sin(h), wy + (float) Math.cos(h));
-        float ey = projY(wx + (float) Math.sin(h), wy + (float) Math.cos(h), 0f);
+        float ey = projY(wx + (float) Math.sin(h), wy + (float) Math.cos(h), wz);
         float deg = (float) Math.toDegrees(Math.atan2(ey - sy, ex - sx));
         return deg + 90f;
     }
 
+    private float waypointZ(int i) {
+        return wpZ != null && i >= 0 && i < wpZ.length ? wpZ[i] : 0f;
+    }
+
     private void drawWaypoints(Canvas canvas) {
         if (wpCount == 0 || cloud == null || scale <= 0f) return;
-        // 相邻航点按顺序虚线连接
+        // 相邻航点按顺序虚线连接（按各自 Z 高度投影）
         for (int i = 1; i < wpCount; i++) {
             float ax = (wpNX[i - 1] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float ay = (wpNY[i - 1] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+            float az = waypointZ(i - 1);
             float bx = (wpNX[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float by = (wpNY[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-            canvas.drawLine(projX(ax, ay), projY(ax, ay, 0f),
-                    projX(bx, by), projY(bx, by, 0f), wpLine);
+            float bz = waypointZ(i);
+            canvas.drawLine(projX(ax, ay), projY(ax, ay, az),
+                    projX(bx, by), projY(bx, by, bz), wpLine);
         }
         for (int i = 0; i < wpCount; i++) {
             float wx = (wpNX[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float wy = (wpNY[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+            float wz = waypointZ(i);
             float sx = projX(wx, wy);
-            float sy = projY(wx, wy, 0f);
+            float sy = projY(wx, wy, wz);
             // 红色三角航点标记：箭头指向航向角（0° 朝北/屏幕上方）
             float head = wpHeads != null && i < wpHeads.length ? wpHeads[i] : 0f;
             canvas.save();
-            canvas.rotate(screenHeadingRotation(wx, wy, head), sx, sy);
+            canvas.rotate(screenHeadingRotation(wx, wy, wz, head), sx, sy);
             wpPath.reset();
             wpPath.moveTo(sx, sy - 13f);
             wpPath.lineTo(sx - 10f, sy + 10f);
@@ -638,7 +662,7 @@ public class PointCloudMapView extends View {
             devicePaint.setColor(0xFFFFFFFF);
             canvas.drawPath(wpPath, devicePaint);
             canvas.restore();
-            if (wpLabels != null && i < wpLabels.length && wpLabels[i] != null) {
+            if (!compact && wpLabels != null && i < wpLabels.length && wpLabels[i] != null) {
                 devicePaint.setStyle(Paint.Style.FILL);
                 devicePaint.setTextSize(24f);
                 canvas.drawText(wpLabels[i], sx + 13f, sy + 8f, devicePaint);
@@ -653,7 +677,7 @@ public class PointCloudMapView extends View {
         float sx = projX(wx, wy);
         float sy = projY(wx, wy, 0f);
         canvas.save();
-        canvas.rotate(screenHeadingRotation(wx, wy, deviceHeading), sx, sy);
+        canvas.rotate(screenHeadingRotation(wx, wy, 0f, deviceHeading), sx, sy);
         devicePath.reset();
         devicePath.moveTo(sx, sy - 16f);
         devicePath.lineTo(sx - 9f, sy + 11f);
@@ -663,8 +687,10 @@ public class PointCloudMapView extends View {
         devicePaint.setStyle(Paint.Style.FILL);
         canvas.drawPath(devicePath, devicePaint);
         canvas.restore();
-        devicePaint.setTextSize(28f);
-        canvas.drawText(deviceLabel, sx + 14f, sy + 10f, devicePaint);
+        if (!compact) {
+            devicePaint.setTextSize(28f);
+            canvas.drawText(deviceLabel, sx + 14f, sy + 10f, devicePaint);
+        }
     }
 
     /** 屏幕坐标 -> 共享归一化坐标（±MAP_RANGE_M 米帧）：反投影到 z=0 地面平面。 */
@@ -720,9 +746,11 @@ public class PointCloudMapView extends View {
             }
         }
         avoidObstacleCount = hit;
-        canvas.drawText(String.format(Locale.US, "避障 %.2fm · 圈内点云 %d",
-                avoidRadiusM, avoidObstacleCount), sx + rPx * 0.15f + 8f,
-                sy - rPx * 0.8f - 8f, avoidText);
+        if (!compact) {
+            canvas.drawText(String.format(Locale.US, "避障 %.2fm · 圈内点云 %d",
+                    avoidRadiusM, avoidObstacleCount), sx + rPx * 0.15f + 8f,
+                    sy - rPx * 0.8f - 8f, avoidText);
+        }
     }
 
     /** TF 坐标轴：设备位置绘制机体 X（前，红）/ Y（左，绿）轴与航向 */
@@ -829,6 +857,7 @@ public class PointCloudMapView extends View {
      * centered 为 true 时画在视图中央（无地图首次接收），否则画在顶部 HUD 下方（地图刷新）。
      */
     private void drawPcdProgress(Canvas canvas, boolean centered) {
+        if (compact) return;
         if (pcdTotal <= 0 || pcdShown < 0 || pcdShown >= pcdTotal) return;
         float cx = getWidth() / 2f;
         float w = Math.min(getWidth() * 0.6f, 560f);
@@ -879,8 +908,10 @@ public class PointCloudMapView extends View {
         mark.setColor(0xFFFFFFFF);
         canvas.drawCircle(sx, sy, 4f * d, mark);
         mark.setStyle(Paint.Style.FILL);
-        padText.setTextSize(14f * d);
-        canvas.drawText("停机坪", sx + 10f * d, sy - 10f * d, padText);
+        if (!compact) {
+            padText.setTextSize(14f * d);
+            canvas.drawText("停机坪", sx + 10f * d, sy - 10f * d, padText);
+        }
     }
 
     private void renderCache() {
@@ -913,6 +944,7 @@ public class PointCloudMapView extends View {
     }
 
     private void drawHud(Canvas canvas) {
+        if (compact) return;
         info.setTextAlign(Paint.Align.LEFT);
         if (zClip) {
             canvas.drawText(String.format(Locale.US,

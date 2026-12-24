@@ -23,6 +23,7 @@ from std_srvs.srv import Trigger
 from .config import (BUILD_MAP_ARCHIVE_DIR, BUILD_MAP_FRAGMENT_DIR,
                      BUILD_MAP_START_DELAY, MAP_PCD_COMPRESS_PATH,
                      MAP_SAVE_TIMEOUT, PCD_FILE_PATH, UNIT_BUILD_MAP)
+from .offline_build_map import get_store
 from .task_event import TaskEvent
 
 logger = logging.getLogger('robot_app_service.mapping_manager')
@@ -76,6 +77,10 @@ class MappingManager:
             self.current_task_id = task_id
             self.map_name = (map_name or '').strip() or None
             self._stop_requested = False
+            try:
+                get_store().mark_executing(task_id)
+            except Exception as e:
+                logger.warning(f'登记平台建图任务执行状态失败: {e}')
             threading.Thread(target=self._run, args=(task_id,), daemon=True).start()
         return True
 
@@ -165,6 +170,15 @@ class MappingManager:
             if not arch_ok:
                 logger.warning(f'建图任务task_id={task_id}产物另存失败: {arch_msg}')
 
+            # 6.2 平台下发的建图任务：登记本地完成，等待联网后按 resume_build_map 流程上传
+            store = get_store()
+            is_platform_task = store.is_platform_task(task_id)
+            if is_platform_task:
+                try:
+                    store.mark_completed(task_id, map_name=self.map_name)
+                except Exception as e:
+                    logger.warning(f'登记平台建图任务完成状态失败: {e}')
+
             # 7. 发布处理后的默认点云给 App
             if not os.path.exists(PCD_FILE_PATH):
                 self.events.publish(task_id, TaskEvent.ABORTED,
@@ -190,19 +204,20 @@ class MappingManager:
                     record = None
                     map_msg = str(e)
                     logger.error(f'地图归档异常: {e}')
+            upload_note = '，点云已本地保存，联网后自动上传平台' if is_platform_task else ''
             if record:
                 logger.info(f'建图任务task_id={task_id}完成，发布 {point_count} 点，'
                             f'地图 {record["name"]} 已归档')
                 self.events.publish(task_id, TaskEvent.COMPLETED, progress=100,
                                     message=f'建图完成，共 {point_count} 点，'
-                                            f'地图 {record["name"]}',
+                                            f'地图 {record["name"]}{upload_note}',
                                     pointCount=point_count)
             else:
                 logger.warning(f'建图任务task_id={task_id}完成，'
                                f'但地图归档失败: {map_msg}')
                 self.events.publish(task_id, TaskEvent.COMPLETED, progress=100,
                                     message=f'建图完成，共 {point_count} 点'
-                                            f'（地图归档失败：{map_msg}）',
+                                            f'（地图归档失败：{map_msg}）{upload_note}',
                                     pointCount=point_count)
 
         except Exception as e:
@@ -213,6 +228,16 @@ class MappingManager:
             except Exception:
                 pass
         finally:
+            try:
+                store = get_store()
+                if store.is_platform_task(task_id):
+                    rec = store.get_task(task_id)
+                    if rec and rec.get('status') == 'executing':
+                        store.mark_aborted(
+                            task_id,
+                            '建图任务已中止' if self._stop_requested else '建图任务未完成')
+            except Exception:
+                pass
             with self._lock:
                 self.is_executing = False
                 self.current_task_id = None

@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from . import config
+from .offline_build_map import get_store
 from .task_event import TaskEvent
 
 logger = logging.getLogger('task_dispatcher.platform_bridge')
@@ -63,6 +64,74 @@ class PlatformBridge:
         self._bg_sync_dirty = False
         self._bg_archive = None
         self._bg_stop = False
+        # 平台离线建图任务存储/上传（BuildMap 任务号、点云归档、联网自动上传）
+        self.build_store = get_store()
+        self.build_store.set_status_callback(self._on_build_task_changed)
+
+    def _on_build_task_changed(self, task_id=None):
+        """离线建图任务状态变化（开始/完成/上传成功）后刷新 App 任务列表。"""
+        try:
+            self.sync_platform_tasks()
+            msg = f'建图任务 {task_id} 状态已更新' if task_id else '建图任务状态已更新'
+            self.notify_tasks_changed(msg)
+        except Exception as e:
+            logger.warning(f'同步离线建图任务状态失败: {e}')
+
+    def on_platform_build_map_task(self, task_info):
+        """平台下发 BuildMap：保存任务号/地图信息并同步到 App 任务列表。"""
+        existing = self.build_store.get_task(
+            str(task_info.get('task_id') or task_info.get('taskId') or ''))
+        if existing:
+            rec = existing
+        else:
+            rec = self.build_store.save_received_task(task_info)
+        self.sync_platform_tasks()
+        self.notify_tasks_changed(f'收到平台建图任务 {rec.get("task_id", "")}')
+        logger.info(f'平台建图任务已存储并同步到 App: {rec.get("task_id")} '
+                    f'({rec.get("map_name")})')
+        return rec
+
+    @staticmethod
+    def _offline_build_task_to_app(rec, md5):
+        """把离线建图任务记录转换为 App TaskItem JSON（task_kind=buildmap）。"""
+        task_id = str(rec.get('task_id', ''))
+        map_name = rec.get('map_name') or ('地图_' + task_id)
+        st = rec.get('status', 'pending')
+        up = rec.get('upload_status', '')
+        if st == 'executing':
+            status = '执行中'
+        elif st == 'uploaded':
+            status = '已完成'
+        elif st == 'completed':
+            status = '已完成' if up == 'uploaded' else '待上传'
+        elif st == 'aborted':
+            status = '异常'
+        else:
+            status = '待执行'
+        return {
+            'id': task_id,
+            'taskId': task_id,
+            'name': map_name,
+            'taskName': map_name,
+            'type': '平台建图',
+            'area': map_name,
+            'map': map_name,
+            'device': '平台',
+            'status': status,
+            'scheme': '平台下发·离线建图',
+            'lastRun': '—',
+            'nextRun': '—',
+            'creator': '平台',
+            'createdAt': rec.get('received_time') or time.strftime('%Y-%m-%d %H:%M:%S'),
+            'points': [],
+            'source': 'platform',
+            'platform': True,
+            'task_kind': 'buildmap',
+            'map_md5': md5,
+            'upload_status': up,
+            'upload_error': rec.get('upload_error', ''),
+            'received_at': rec.get('received_at', 0),
+        }
 
     # ------------------------------------------------------------ 挂接
     def attach_app_node(self, app_node):
@@ -305,6 +374,41 @@ class PlatformBridge:
                 self._md5_cache[path] = (key, md5)
         return md5
 
+    def _resolve_task_map_md5(self, rec):
+        """解析平台任务关联地图的归档 MD5（用于 App 任务详情按任务加载对应点云）。
+
+        优先匹配 map.json 中的 map_file_id / md5；其次把 mapFileId 对应的原始地图 PCD
+        （slam_data/3d_map/<mapFileId>.pcd）内容 MD5 与归档 MD5 对齐；最后按地图名称匹配。
+        """
+        app_task = rec.get('app_task') or {}
+        fid = str(rec.get('mapFileId') or app_task.get('mapFileId') or '').strip()
+        name = str(rec.get('mapName') or app_task.get('mapName')
+                   or app_task.get('map') or app_task.get('area') or '').strip()
+        records = []
+        try:
+            with open(config.MAP_JSON_PATH, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                records = [m for m in data if isinstance(m, dict)]
+        except Exception:
+            records = []
+        if fid:
+            for m in records:
+                if fid in (str(m.get('md5', '')), str(m.get('map_file_id', '')),
+                           str(m.get('mapFileId', ''))):
+                    if m.get('md5'):
+                        return m['md5']
+            raw = os.path.join(os.path.dirname(config.PCD_FILE_PATH), fid + '.pcd')
+            if os.path.isfile(raw):
+                md5 = _file_md5(raw)
+                if md5:
+                    return md5
+        if name:
+            for m in records:
+                if str(m.get('name', '')).strip() == name and m.get('md5'):
+                    return m['md5']
+        return None
+
     def _sync_tasks_to_current_map_locked(self, catalog, md5=None):
         """把平台任务目录中匹配当前地图（或未指定地图）的任务投影到 App tasks.json。"""
         if md5 is None:
@@ -326,8 +430,16 @@ class PlatformBridge:
         for tid, rec in catalog.items():
             app_task = rec.get('app_task') or {}
             t = self._upgrade_app_task(app_task)
-            t['map_md5'] = md5
+            # 每个任务记录自身关联地图 MD5，App 查看详情时按任务加载对应点云地图
+            t['map_md5'] = self._resolve_task_map_md5(rec) or md5
             platform_tasks.append(t)
+        # 平台离线建图任务（BuildMap）同步到 App 任务列表
+        try:
+            for rec in self.build_store.list_tasks(include_local=False):
+                if rec.get('source') == 'platform':
+                    platform_tasks.append(self._offline_build_task_to_app(rec, md5))
+        except Exception as e:
+            logger.warning(f'同步离线建图任务到 App 失败: {e}')
         merged = platform_tasks + local_tasks
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = str(path) + '.tmp'
@@ -366,7 +478,8 @@ class PlatformBridge:
             return None
         try:
             if self.app_node is not None and getattr(self.app_node, 'map_manager', None) is not None:
-                record, msg = self.app_node.map_manager.save_map(name=map_name or map_file_id)
+                record, msg = self.app_node.map_manager.save_map(
+                    name=map_name or map_file_id, map_file_id=map_file_id)
                 if record:
                     logger.info(f'平台地图已归档到 App 地图库: {record.get("name")} md5={md5}')
                     # 归档后把平台任务投影到该地图，并通知 App 刷新

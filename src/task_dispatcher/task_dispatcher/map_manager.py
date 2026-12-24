@@ -26,6 +26,7 @@ from task_dispatcher.point_cloud_manager import PointCloudManager
 from task_dispatcher.mqtt_payload import encode_map_image
 from auth_utils import AuthManager 
 from task_dispatcher.preflight_check_node import PreFlightCheckNode
+from task_dispatcher.robot_app.offline_build_map import get_store, safe_task_id
 
 # 配置日志
 logger = logging.getLogger('task_dispatcher.map_manager')
@@ -113,6 +114,8 @@ class MapManager:
         # 任务管理
         self.build_map_tasks = {}  # 存储正在进行的地图构建任务，key: task_id, value: task_info
         self.task_lock = threading.Lock()  # 任务管理锁
+        self.platform_bridge = None
+        self.offline_build_store = get_store()
         
         logger.info(f'地图管理器初始化完成，地图存储路径: {self.map_folder}')
         
@@ -413,41 +416,57 @@ class MapManager:
             
 
             # 解析请求参数
-            body = message_data.get('body', {})
-            map_name = body.get('mapName')
-            map_type = body.get('mapType')
-            
-            if not map_name or not map_type:
-                logger.error('地图名称和地图类型不能为空')
-                self.send_ack_response(message_data, 400, '地图名称和地图类型不能为空')
-                return
-            
+            body = message_data.get('body', {}) or {}
+            raw_task_id = str(body.get('taskId') or body.get('task_id') or '').strip()
+            task_id = safe_task_id(raw_task_id) if raw_task_id else \
+                f'buildmap_{time.strftime("%Y%m%d_%H%M%S")}_{uuid.uuid4().hex[:8]}'
+            map_name = body.get('mapName') or body.get('name') or f'地图_{task_id}'
+            map_type = body.get('mapType') or 'occupancy_grid'
+
             # 验证地图类型
             valid_map_types = ['occupancy_grid', 'elevation_map']
             if map_type not in valid_map_types:
                 logger.error(f'无效的地图类型: {map_type}，支持的类型: {valid_map_types}')
                 self.send_ack_response(message_data, 400, f'无效的地图类型: {map_type}')
                 return
-            
-            # 生成任务ID
-            task_id = f'buildmap_{time.strftime("%Y%m%d_%H%M%S")}_{uuid.uuid4().hex[:8]}'
-            
+
             # 构建任务信息
             task_info = {
                 'task_id': task_id,
+                'platform_task_id': raw_task_id or task_id,
                 'map_name': map_name,
                 'map_type': map_type,
                 'resolution': body.get('resolution', 0.05),  # 默认分辨率0.05米/像素
-                'upload_info': body.get('uploadInfo'),
-                'is_upload_pic': body.get('isUploadPic', False),
+                'upload_info': body.get('uploadInfo', body.get('upload_info')),
+                'is_upload_pic': body.get('isUploadPic', body.get('is_upload_pic', False)),
                 'start_time': time.time(),
-                'status': 'running'
+                'status': 'pending',
+                'source': 'platform',
             }
-            
-            # 保存任务信息
+
+            # UAV：平台建图任务先存储任务号/地图信息并同步给 App，由 App 在离线环境执行；
+            # 执行完成后本地保存点云，联网后由 OfflineBuildMapStore 自动按 resume_build_map 流程上传。
+            if ROBOT_TYPE != 'ffr':
+                saved = self.offline_build_store.save_received_task(task_info)
+                with self.task_lock:
+                    self.build_map_tasks[task_id] = saved
+                if self.platform_bridge is not None:
+                    try:
+                        self.platform_bridge.on_platform_build_map_task(saved)
+                    except Exception as e:
+                        logger.warning(f'同步平台建图任务到 App 失败: {e}')
+                self.send_ack_response(
+                    message_data, 200, '建图任务已接收并存储，可在 App 离线执行',
+                    {'task_id': task_id, 'map_name': map_name})
+                logger.info(f'平台建图任务已接收并存储（待 App 离线执行）: '
+                            f'{task_id} ({map_name})')
+                return
+
+            # FFR：保持原在线直接建图流程
+            task_info['status'] = 'running'
             with self.task_lock:
                 self.build_map_tasks[task_id] = task_info
-            
+
             # 启动异步构建任务（Ack 200 延后到建图服务启动且 PX4 预检通过后再回）
             threading.Thread(
                 target=self._async_build_map, args=(task_id, message_data), daemon=True).start()

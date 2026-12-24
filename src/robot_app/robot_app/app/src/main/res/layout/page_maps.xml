@@ -135,6 +135,17 @@
                 android:textSize="19.5sp" />
 
             <TextView
+                android:id="@+id/btn_map_clean"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:text="清理已存建图点云"
+                android:textColor="#D92D20"
+                android:textSize="19.5sp" />
+
+            <TextView
                 android:id="@+id/tv_map_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

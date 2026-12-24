@@ -43,6 +43,8 @@ public class TaskItem {
     public String type;
     public String area;
     public String map;
+    /** 任务关联的点云地图归档 MD5（用于任务详情按任务加载对应点云地图） */
+    public String mapId;
     public String device;
     public String status;        // 待执行 / 执行中 / 已完成 / 异常
     public String scheme;
@@ -53,6 +55,8 @@ public class TaskItem {
     public boolean paused;
     /** 平台下发任务：由平台控制执行与状态，App 仅只读展示 */
     public boolean platform;
+    /** 平台下发建图任务：可离线执行，完成后本地保存点云，联网自动上传平台 */
+    public boolean buildMap;
     public List<Point> points = new ArrayList<>();
 
     public int totalPoints() {
@@ -81,6 +85,7 @@ public class TaskItem {
             o.put("type", type);
             o.put("area", area);
             o.put("map", map);
+            if (mapId != null && !mapId.isEmpty()) o.put("map_md5", mapId);
             o.put("device", device);
             o.put("status", status);
             o.put("scheme", scheme);
@@ -91,6 +96,9 @@ public class TaskItem {
             if (platform) {
                 o.put("source", "platform");
                 o.put("platform", true);
+            }
+            if (buildMap) {
+                o.put("task_kind", "buildmap");
             }
             JSONArray ps = new JSONArray();
             for (Point p : points) {
@@ -118,6 +126,7 @@ public class TaskItem {
         t.type = o.optString("type", "");
         t.area = o.optString("area", "");
         t.map = o.optString("map", "");
+        t.mapId = o.optString("map_md5", "");
         t.device = o.optString("device", "");
         t.status = o.optString("status", "待执行");
         t.scheme = o.optString("scheme", "");
@@ -127,6 +136,8 @@ public class TaskItem {
         t.createdAt = o.optString("createdAt", "");
         t.platform = o.optBoolean("platform", false)
                 || "platform".equalsIgnoreCase(o.optString("source", ""));
+        t.buildMap = "buildmap".equalsIgnoreCase(o.optString("task_kind", ""))
+                || "平台建图".equals(t.type);
         JSONArray ps = o.optJSONArray("points");
         if (ps != null) {
             for (int i = 0; i < ps.length(); i++) {

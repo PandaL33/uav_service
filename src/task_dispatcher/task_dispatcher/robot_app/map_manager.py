@@ -90,10 +90,11 @@ class MapManager:
             raster = pcd
         return True, '点云处理完成', np.asarray(raster.points)
 
-    def save_map(self, name=None, raster_points=None):
+    def save_map(self, name=None, raster_points=None, map_file_id=None):
         """建图完成后归档点云与栅格图并写入 map.json。
 
         name: 地图名称（App 发起建图时可指定），缺省为 地图_<时间戳>。
+        map_file_id: 平台地图文件 ID（可选，用于任务按地图关联）。
         返回 (地图记录 dict or None, 提示信息)。失败不抛异常，仅记录日志。
         """
         src = PCD_FILE_PATH
@@ -143,6 +144,8 @@ class MapManager:
             # col 从左到右、row 从下到上（与 uav_service pcd_to_raster 返回值一致）
             'origin': origin,
         }
+        if map_file_id:
+            record['map_file_id'] = str(map_file_id)
         if not self._upsert_record(record):
             return None, '地图元信息写入失败（map.json）'
         logger.info(f'地图已归档: {record["name"]} md5={md5} '

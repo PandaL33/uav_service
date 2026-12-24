@@ -195,6 +195,8 @@ class RobotAppServiceNode(Node):
                 response.success, response.message = self._handle_flight(parts)
             elif kind == 'MAP':
                 response.success, response.message = self._handle_map(parts, raw)
+            elif kind == 'BUILD':
+                response.success, response.message = self._handle_build_store(parts)
             elif kind == 'TASK':
                 response.success, response.message = self._handle_task(parts, raw)
             elif kind == 'WAYPT':
@@ -734,6 +736,41 @@ class RobotAppServiceNode(Node):
                                f'({len(task_data.get("points", []))} 个航点)')
         return True, f'已保存 {path}'
 
+    def _handle_build_store(self, parts):
+        """BUILD:STORE:<LIST|DEL:<task_id>|CLEAN>：查看/手动清理已存建图点云数据（释放磁盘）。"""
+        from .offline_build_map import get_store
+        store = get_store()
+        if len(parts) < 3 or parts[1].upper() != 'STORE':
+            return False, '格式应为 BUILD:STORE:LIST / BUILD:STORE:DEL:<task_id> / BUILD:STORE:CLEAN'
+        action = parts[2].upper()
+        if action == 'LIST':
+            entries = store.list_entries()
+            return True, json.dumps(entries, ensure_ascii=False)
+        if action == 'DEL':
+            task_id = ':'.join(parts[3:]).strip() if len(parts) > 3 else ''
+            if not task_id:
+                return False, '格式应为 BUILD:STORE:DEL:<建图任务号>'
+            freed = store.delete_task(task_id)
+            if freed <= 0:
+                return False, '未找到或已清理该建图任务: ' + task_id
+            self._notify_build_store_changed()
+            return True, f'已清理 {task_id}，释放 {freed / 1048576.0:.2f} MB'
+        if action == 'CLEAN':
+            count, freed = store.clean_all()
+            self._notify_build_store_changed()
+            return True, f'已清理 {count} 个建图任务，释放 {freed / 1048576.0:.2f} MB'
+        return False, '格式应为 BUILD:STORE:LIST / BUILD:STORE:DEL:<task_id> / BUILD:STORE:CLEAN'
+
+    def _notify_build_store_changed(self):
+        """清理建图点云后同步 App 任务列表（移除已清理任务/刷新状态）。"""
+        if self.platform_bridge is None:
+            return
+        try:
+            self.platform_bridge.sync_platform_tasks()
+            self.platform_bridge.notify_tasks_changed('建图点云存储已清理')
+        except Exception as exc:
+            self.get_logger().warning(f'清理后同步任务列表失败: {exc}')
+
     def _handle_map(self, parts, raw=None):
         sub = parts[1].upper() if len(parts) > 1 else ''
         if sub == 'START':
@@ -751,6 +788,20 @@ class RobotAppServiceNode(Node):
             aborted = self.mapping.stop()
             return (True, f'已停止建图任务 {aborted}') if aborted else \
                 (False, '无在建图任务')
+        if sub == 'EXEC':
+            # MAP:EXEC:<task_id>：离线执行平台下发的建图任务（任务号与地图信息已存储）
+            task_id = raw.split(':', 2)[2].strip() if raw is not None and raw.count(':') >= 2 else ''
+            if not task_id:
+                return False, '格式应为 MAP:EXEC:<建图任务号>'
+            from .offline_build_map import get_store
+            rec = get_store().get_task(task_id)
+            if rec is None or rec.get('source') != 'platform':
+                return False, '未找到平台建图任务: ' + task_id
+            ok = self.mapping.start(rec.get('task_id'), rec.get('map_name'))
+            if ok:
+                self.grid_pcd.clear()
+                return True, f"平台建图任务 {rec.get('task_id')} 已开始（离线执行），等待起飞"
+            return False, '建图任务未受理（已有任务在执行）'
         if sub == 'STATUS':
             return True, '建图任务执行中' if self.mapping.is_running() else '空闲'
         if sub == 'LIST':
@@ -758,8 +809,15 @@ class RobotAppServiceNode(Node):
                 maps = self.map_manager.list_maps()
             except Exception as e:
                 return False, '地图列表读取失败: ' + str(e)
+            # 标注当前默认/生效地图（首页点云即来自默认点云文件 PCD_FILE_PATH）
+            cur_md5 = self._pcd_md5()
+            for m in maps:
+                if isinstance(m, dict):
+                    m['active'] = bool(cur_md5 and m.get('md5') == cur_md5)
             self.get_logger().info(f'返回地图列表: {len(maps)} 张')
             return True, json.dumps(maps, ensure_ascii=False)
+        if sub == 'SELECT':
+            return self._handle_map_select(':'.join(parts[2:]).strip())
         if sub == 'IMG':
             return self._handle_map_img(parts)
         if sub == 'FILE' and len(parts) > 2 and parts[2].upper() == 'GET':
@@ -790,6 +848,26 @@ class RobotAppServiceNode(Node):
                          args=(record['pcd_path'],), daemon=True).start()
         return True, '开始下发地图点云: ' + record.get('name', md5v)
 
+    def _handle_map_select(self, md5v):
+        """MAP:SELECT:<md5>：切换当前地图（覆盖默认点云文件、标记默认并立即下发 /robot_app/pcd_map）。"""
+        import shutil
+        record, err = self._get_map_record(md5v.strip().lower())
+        if err:
+            return False, err
+        try:
+            os.makedirs(os.path.dirname(config.PCD_FILE_PATH), exist_ok=True)
+            shutil.copyfile(record['pcd_path'], config.PCD_FILE_PATH)
+        except Exception as e:
+            self.get_logger().error(f'切换地图点云覆盖失败: {e}')
+            return False, '切换地图失败: ' + str(e)
+        ok, msg = self.map_manager.set_default(record['md5'])
+        if not ok:
+            return False, msg
+        threading.Thread(target=self.pcd.publish_pcd_map,
+                         args=(config.PCD_FILE_PATH,), daemon=True).start()
+        self.get_logger().info(f'当前地图已切换为 {record.get("name", md5v)}（{record["md5"]}）')
+        return True, '已切换地图: ' + record.get('name', md5v)
+
     def _handle_map_set_default(self, md5v):
         """MAP:SET:DEFAULT:<md5>：归档地图 pcd 覆盖默认点云文件，并在 map.json 标记 default。"""
         import shutil
@@ -816,11 +894,36 @@ class RobotAppServiceNode(Node):
         record = self.map_manager.get_map(md5v) if self.map_manager else None
         if record is None:
             return False, '未找到地图: ' + md5v
+        cur_md5 = self._pcd_md5()
         ok, msg = self.map_manager.delete_map(md5v)
         if not ok:
             return False, msg
-        self.get_logger().info(f'地图已删除: {record.get("name", md5v)}（{md5v}）')
-        return True, '已删除地图: ' + record.get('name', md5v)
+        switch_note = ''
+        if cur_md5 == md5v:
+            # 删除的是当前默认地图：回退到剩余地图首张，或清空默认点云
+            remain = self.map_manager.list_maps()
+            if remain:
+                next_rec = remain[0]
+                try:
+                    import shutil
+                    if os.path.isfile(next_rec.get('pcd_path', '')):
+                        os.makedirs(os.path.dirname(config.PCD_FILE_PATH), exist_ok=True)
+                        shutil.copyfile(next_rec['pcd_path'], config.PCD_FILE_PATH)
+                        self.map_manager.set_default(next_rec['md5'])
+                        threading.Thread(target=self.pcd.publish_pcd_map,
+                                         args=(config.PCD_FILE_PATH,), daemon=True).start()
+                        switch_note = f'，首页地图已切换为: {next_rec.get("name", next_rec["md5"])}'
+                except Exception as e:
+                    self.get_logger().warning(f'删除当前地图后切换默认地图失败: {e}')
+            else:
+                try:
+                    if os.path.isfile(config.PCD_FILE_PATH):
+                        os.remove(config.PCD_FILE_PATH)
+                    switch_note = '，已清空默认点云'
+                except Exception as e:
+                    self.get_logger().warning(f'删除当前地图后清理默认点云失败: {e}')
+        self.get_logger().info(f'地图已删除: {record.get("name", md5v)}（{md5v}）{switch_note}')
+        return True, '已删除地图: ' + record.get('name', md5v) + switch_note
 
     def _handle_map_img(self, parts):
         """MAP:IMG:<md5>：下发地图栅格图 jpg（base64 单帧 JSON 到 /robot_app/map_img）。"""

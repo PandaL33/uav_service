@@ -30,101 +30,107 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
-    <!-- 点云地图叠加控制条：全屏/小窗、视角、TF、避障距离 -->
+    <com.robotapp.uav.ui.PointCloudView
+        android:id="@+id/console_live_cloud"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- 点云地图叠加选项：并入右上控制框（单行排列） -->
     <LinearLayout
         android:id="@+id/map_controls"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
-        android:layout_marginStart="21dp"
-        android:layout_marginTop="72dp"
         android:background="@drawable/bg_panel"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:padding="5dp"
+        android:orientation="vertical"
+        android:padding="6dp"
         android:visibility="gone">
 
-        <TextView
-            android:id="@+id/tv_map_full"
+        <LinearLayout
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_btn_dark"
-            android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="⛶ 全屏"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp" />
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/tv_map_view"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_btn_dark"
-            android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="视角: 俯视"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp" />
+            <TextView
+                android:id="@+id/tv_map_view"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:layout_marginEnd="3dp"
+                android:background="@drawable/bg_btn_dark"
+                android:gravity="center"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:text="视角: 俯视"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
 
-        <TextView
-            android:id="@+id/tv_map_tf"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_camsel"
-            android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="TF"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp" />
+            <TextView
+                android:id="@+id/tv_map_tf"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:layout_marginEnd="3dp"
+                android:background="@drawable/bg_camsel"
+                android:gravity="center"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:text="TF"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
 
-        <TextView
-            android:id="@+id/tv_map_avoid_dec"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:layout_marginEnd="2dp"
-            android:background="@drawable/bg_btn_dark"
-            android:gravity="center"
-            android:text="−"
-            android:textColor="#FFFFFF"
-            android:textSize="18sp" />
+            <TextView
+                android:id="@+id/tv_map_clip"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:layout_marginEnd="3dp"
+                android:background="@drawable/bg_btn_dark"
+                android:gravity="center"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:text="高度裁剪"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
 
-        <TextView
-            android:id="@+id/tv_map_avoid_val"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="2dp"
-            android:gravity="center"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp"
-            android:text="避障 关闭(0m)"
-            android:textColor="#FFB020"
-            android:textSize="13sp" />
+            <TextView
+                android:id="@+id/tv_map_avoid_dec"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginEnd="1dp"
+                android:background="@drawable/bg_btn_dark"
+                android:gravity="center"
+                android:text="−"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp" />
 
-        <TextView
-            android:id="@+id/tv_map_avoid_inc"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="@drawable/bg_btn_dark"
-            android:gravity="center"
-            android:text="+"
-            android:textColor="#FFFFFF"
-            android:textSize="18sp" />
+            <TextView
+                android:id="@+id/tv_map_avoid_val"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:layout_marginEnd="1dp"
+                android:gravity="center"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:text="避障 关闭(0m)"
+                android:textColor="#FFB020"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tv_map_avoid_inc"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:background="@drawable/bg_btn_dark"
+                android:gravity="center"
+                android:text="+"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp" />
+        </LinearLayout>
     </LinearLayout>
 
-    <!-- 点云地图高度（Z）裁剪面板：双滑块调整显示高度，裁剪后按新区间重绘 Z 渐变色 -->
+    <!-- 点云地图高度（Z）裁剪面板：随地图选项一起并入右上控制框 -->
     <com.robotapp.uav.ui.ZClipPanel
         android:id="@+id/zclip_map"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
-        android:layout_marginStart="21dp"
-        android:layout_marginTop="122dp"
         android:background="@drawable/bg_osd"
         android:padding="10dp"
         android:visibility="gone" />
@@ -145,44 +151,260 @@
         android:textSize="18sp"
         android:visibility="gone" />
 
-    <!-- 遥测浮层 -->
+    <!-- 右上统一控制面板：飞行控制 / 指点飞行 / 地图选项，合并为一个可折叠框 -->
+    <LinearLayout
+        android:id="@+id/panel_right"
+        android:layout_width="380dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="12dp"
+        android:background="@drawable/bg_panel"
+        android:orientation="vertical"
+        android:padding="8dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="28dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/right_collapse"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingEnd="8dp"
+                android:text="↖收起"
+                android:textColor="#98A2B3"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="控制面板"
+                android:textColor="#98A2B3"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <ScrollView
+            android:id="@+id/right_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/right_content"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/right_tabs"
+                android:layout_width="match_parent"
+                android:layout_height="32dp"
+                android:layout_marginTop="3dp"
+                android:background="@drawable/bg_segm_group"
+                android:orientation="horizontal"
+                android:padding="1.5dp">
+
+                <TextView
+                    android:id="@+id/tab_panel_flight"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_segm"
+                    android:gravity="center"
+                    android:text="飞行控制"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/tab_panel_nav"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_segm"
+                    android:gravity="center"
+                    android:text="指点飞行"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/tab_panel_map"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_segm"
+                    android:gravity="center"
+                    android:text="地图选项"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/right_sections"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="vertical" />
+        </LinearLayout>
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- 视频画面左下角地图小窗：卫星地图 / 点云地图 / 实时点云，可折叠/放大 -->
+    <LinearLayout
+        android:id="@+id/panel_mini"
+        android:layout_width="345dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="15dp"
+        android:layout_marginBottom="15dp"
+        android:background="@drawable/bg_panel"
+        android:orientation="vertical"
+        android:padding="4dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/mini_tab_sat"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_segm"
+                android:gravity="center"
+                android:text="卫星"
+                android:textColor="#FFFFFF"
+                android:textSize="13.5sp" />
+
+            <TextView
+                android:id="@+id/mini_tab_cloud"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_segm"
+                android:gravity="center"
+                android:text="点云"
+                android:textColor="#FFFFFF"
+                android:textSize="13.5sp" />
+
+            <TextView
+                android:id="@+id/mini_tab_live"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_segm"
+                android:gravity="center"
+                android:text="实时点云"
+                android:textColor="#FFFFFF"
+                android:textSize="13.5sp" />
+
+            <TextView
+                android:id="@+id/mini_collapse"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/bg_btn_dark"
+                android:gravity="center"
+                android:text="▾"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/mini_expand"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="3dp"
+                android:background="@drawable/bg_camsel"
+                android:gravity="center"
+                android:text="⛶"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:id="@+id/mini_content"
+            android:layout_width="match_parent"
+            android:layout_height="200dp"
+            android:layout_marginTop="4dp"
+            android:background="#101828" />
+    </LinearLayout>
+
+    <!-- 遥测浮层（右下角） -->
     <LinearLayout
         android:id="@+id/panel_tele"
         android:layout_width="345dp"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|start"
-        android:layout_marginStart="21dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="15dp"
         android:layout_marginBottom="15dp"
         android:background="@drawable/bg_panel"
         android:orientation="vertical"
-        android:padding="15dp">
+        android:padding="10dp">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tele_collapse"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingEnd="8dp"
+                android:text="@string/collapse"
+                android:textColor="#98A2B3"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/telemetry"
+                android:textColor="#98A2B3"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1.5dp"
+                android:layout_weight="1" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
             android:orientation="horizontal">
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:orientation="vertical">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/altitude"
                     android:textColor="#98A2B3"
-                    android:textSize="16.5sp" />
+                    android:textSize="14.5sp" />
 
                 <TextView
                     android:id="@+id/tv_alt"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
                     android:text="0.0m"
                     android:textColor="#FFFFFF"
-                    android:textSize="33sp"
+                    android:textSize="22sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -190,22 +412,24 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:orientation="vertical">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/distance"
                     android:textColor="#98A2B3"
-                    android:textSize="16.5sp" />
+                    android:textSize="14.5sp" />
 
                 <TextView
                     android:id="@+id/tv_dist"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
                     android:text="0m"
                     android:textColor="#FFFFFF"
-                    android:textSize="33sp"
+                    android:textSize="22sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
@@ -213,29 +437,31 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="3dp"
             android:orientation="horizontal">
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:orientation="vertical">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/speed"
                     android:textColor="#98A2B3"
-                    android:textSize="16.5sp" />
+                    android:textSize="14.5sp" />
 
                 <TextView
                     android:id="@+id/tv_speed"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
                     android:text="0.0m/s"
                     android:textColor="#FFFFFF"
-                    android:textSize="33sp"
+                    android:textSize="22sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -243,22 +469,24 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:orientation="vertical">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/heading"
                     android:textColor="#98A2B3"
-                    android:textSize="16.5sp" />
+                    android:textSize="14.5sp" />
 
                 <TextView
                     android:id="@+id/tv_heading"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
                     android:text="0°"
                     android:textColor="#FFFFFF"
-                    android:textSize="33sp"
+                    android:textSize="22sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
@@ -267,40 +495,10 @@
             android:id="@+id/tv_coord"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="9dp"
+            android:layout_marginTop="3dp"
             android:text="坐标：—"
             android:textColor="#FFFFFF"
-            android:textSize="16.5sp" />
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/telemetry"
-                android:textColor="#98A2B3"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-
-            <View
-                android:layout_width="0dp"
-                android:layout_height="1.5dp"
-                android:layout_weight="1" />
-
-            <TextView
-                android:id="@+id/tele_collapse"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingStart="6dp"
-                android:paddingEnd="6dp"
-                android:text="@string/collapse"
-                android:textColor="#98A2B3"
-                android:textSize="16.5sp" />
-        </LinearLayout>
+            android:textSize="14sp" />
 
     </LinearLayout>
 
@@ -349,8 +547,8 @@
         <TextView
             android:id="@+id/btn_takeoff"
             android:layout_width="match_parent"
-            android:layout_height="40dp"
-            android:layout_marginTop="12dp"
+            android:layout_height="36dp"
+            android:layout_marginTop="6dp"
             android:background="@drawable/bg_btn_primary"
             android:gravity="center"
             android:text="@string/takeoff"
@@ -360,13 +558,13 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="6dp"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/btn_rtl"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="36dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_btn_dark"
                 android:gravity="center"
@@ -377,7 +575,7 @@
             <TextView
                 android:id="@+id/btn_hover"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="36dp"
                 android:layout_marginStart="12dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_btn_dark"

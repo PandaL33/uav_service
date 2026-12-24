@@ -356,6 +356,26 @@ class TaskDispatcherNode(Node):
                 lambda: bool(getattr(self.cruise_uav_task_manager, 'is_executing', False)))
             # 让平台任务管理器回调桥（任务落盘/地图归档/抢占）
             self.cruise_uav_task_manager.platform_bridge = self.platform_bridge
+            # 平台 BuildMap 任务接收时通知桥存储并同步 App
+            if getattr(self, 'map_manager', None) is not None:
+                self.map_manager.platform_bridge = self.platform_bridge
+            # 离线建图任务联网自动上传：复用 task_dispatcher 的 MQTT/服务器参数
+            try:
+                from task_dispatcher.robot_app.offline_build_map import get_store
+                get_store().configure_upload({
+                    'mqtt_broker': self.mqtt_broker,
+                    'mqtt_port': self.mqtt_port,
+                    'mqtt_username': self.mqtt_username,
+                    'mqtt_password': self.mqtt_password,
+                    'mqtt_topic': self.mqtt_topic,
+                    'mqtt_response_topic': self.mqtt_response_topic,
+                    'robot_sn': self.robot_sn,
+                    'version': self.version,
+                    'server_url': self.server_url,
+                    'is_online': lambda: bool(getattr(self, 'mqtt_connected', False)),
+                })
+            except Exception as e:
+                logger.warning(f'启动离线建图自动上传失败: {e}')
 
             self.robot_app_node = RobotAppServiceNode(platform_bridge=self.platform_bridge)
             self.platform_bridge.attach_app_node(self.robot_app_node)

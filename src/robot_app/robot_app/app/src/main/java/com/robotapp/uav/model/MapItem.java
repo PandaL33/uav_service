@@ -19,6 +19,8 @@ public class MapItem {
     public final float originCol;
     public final float originRow;
     public final boolean hasOrigin;
+    /** 是否为机载当前默认/生效地图（首页点云地图来源） */
+    public final boolean active;
 
     public MapItem(JSONObject o) {
         md5 = o.optString("md5", "");
@@ -33,5 +35,6 @@ public class MapItem {
         hasOrigin = og != null;
         originCol = og != null ? (float) og.optDouble("col", 0) : 0f;
         originRow = og != null ? (float) og.optDouble("row", 0) : 0f;
+        active = o.optBoolean("active", false) || o.optBoolean("default", false);
     }
 }
