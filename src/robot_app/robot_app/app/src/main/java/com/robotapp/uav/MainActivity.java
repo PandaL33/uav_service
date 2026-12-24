@@ -141,7 +141,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private boolean autoMode = false;
     /** 当前自动模式是否由 App 启动任务触发（任务结束/终止时切回手动） */
     private boolean autoByTask;
-    private boolean overlaysHidden;
     /** 首页遥测数据面板显隐（顶栏电量按钮切换，默认显示并蓝底高亮） */
     private boolean telePanelVisible = true;
     private int wpIndex;
@@ -199,7 +198,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView btnMode;
     private TextView btnTasks;
     private TextView btnMedia;
-    private TextView clearHint;
     private TextView tvMapLayer;
     // 点云地图叠加控制条
     private View mapControls;
@@ -230,7 +228,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (destroyFlag) return;
             if (ros2 != null && online && page == PAGE_CONSOLE
                     && (viewMode == VIEW_LIVE
-                    || (viewMode == VIEW_CAM && miniType == 2 && !miniCollapsed && !overlaysHidden))) {
+                    || (viewMode == VIEW_CAM && miniType == 2 && !miniCollapsed))) {
                 ros2.requestGridPcd();
             }
             ui.postDelayed(this, EXEC_GRID_REFRESH_MS);
@@ -317,6 +315,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private int pendingTaskEventProgress;
     private TextView filterAll;
     private TextView filterPending;
+    private TextView filterWaitUpload;
     private TextView filterRunning;
     private TextView filterDone;
     private TextView filterError;
@@ -325,9 +324,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView execProgress;
     private TextView execHint;
     private TextView btnExecPause;
+    private TextView btnExecStop;
+    private TextView btnExecClose;
     private TextView btnExecTabMap;
     private TextView btnExecTabLive;
     private TextView btnExecTabCloud;
+    private TextView btnExecTabLog;
 
     private ViewGroup execLiveContainer;
     private View execCloudContainer;
@@ -545,7 +547,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         btnTasks = findViewById(R.id.btn_tasks);
         btnMedia = findViewById(R.id.btn_media);
         btnMaps = findViewById(R.id.btn_maps);
-        clearHint = findViewById(R.id.clear_hint);
 
         videoPlaceholder = findViewById(R.id.video_placeholder);
         playerView = findViewById(R.id.player_view);
@@ -590,14 +591,21 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         btnTaskDelete = findViewById(R.id.btn_task_delete);
         filterAll = findViewById(R.id.filter_all);
         filterPending = findViewById(R.id.filter_pending);
+        filterWaitUpload = findViewById(R.id.filter_wait_upload);
         filterRunning = findViewById(R.id.filter_running);
         filterDone = findViewById(R.id.filter_done);
         filterError = findViewById(R.id.filter_error);
 
-        // 布局暂无 tv_exec_title / tv_exec_progress / tv_exec_hint / btn_exec_pause，字段保持 null（使用处已判空）
+        execTitle = findViewById(R.id.tv_exec_title);
+        execProgress = findViewById(R.id.tv_exec_progress);
+        execHint = findViewById(R.id.tv_exec_hint);
+        btnExecPause = findViewById(R.id.btn_exec_pause);
+        btnExecStop = findViewById(R.id.btn_exec_stop);
+        btnExecClose = findViewById(R.id.btn_exec_close);
         btnExecTabMap = findViewById(R.id.btn_exec_tab_map);
         btnExecTabLive = findViewById(R.id.btn_exec_tab_live);
         btnExecTabCloud = findViewById(R.id.btn_exec_tab_cloud);
+        btnExecTabLog = findViewById(R.id.btn_exec_tab_log);
 
         execMap = findViewById(R.id.exec_map);
         // 作业地图显示 (0,0,0) 停机坪标注（白色圆点 + 文字）
@@ -627,20 +635,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     private void setupTopBar() {
         findViewById(R.id.btn_back).setOnClickListener(v -> {
-            if (quickOverlay.getVisibility() == View.VISIBLE) hideQuickTask();
-            else if (mapWpOverlay != null && mapWpOverlay.getVisibility() == View.VISIBLE) {
-                hideMapMarkOverlay();
-            }
-            else if (mapLiveOverlay != null && mapLiveOverlay.getVisibility() == View.VISIBLE) {
-                hideMapLiveCloud();
-            }
-            else if (mapImgViewer != null && mapImgViewer.getVisibility() == View.VISIBLE) {
-                mapImgViewer.setVisibility(View.GONE);
-            }
-            else if (cloudOverlay.getVisibility() == View.VISIBLE) hideCloudDetail();
-            else if (mapCloudOverlay != null && mapCloudOverlay.getVisibility() == View.VISIBLE) hideMapDetail();
-            else if (execOverlay.getVisibility() == View.VISIBLE) hideExec();
-            else if (page == PAGE_MAPS) showPage(PAGE_TASKS);
+            if (handleOverlayBack()) return;
+            if (page == PAGE_MAPS) showPage(PAGE_TASKS);
             else showPage(PAGE_CONSOLE);
         });
         findViewById(R.id.btn_home).setOnClickListener(v -> showPage(PAGE_CONSOLE));
@@ -656,7 +652,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             toast(next ? "已切换：自动任务" : "已切换：手动操控");
         });
 
-        clearHint.setOnClickListener(v -> setOverlaysHidden(false));
         btnTasks.setOnClickListener(v -> {
             showPage(PAGE_TASKS);
             loadTasksFromDevice();   // 从机载 RK3588 读取任务 JSON
@@ -1069,7 +1064,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
 
     private void updateMapControlsVisibility() {
-        boolean show = page == PAGE_CONSOLE && !overlaysHidden;
+        boolean show = page == PAGE_CONSOLE;
         if (panelRight != null) panelRight.setVisibility(show ? View.VISIBLE : View.GONE);
         if (mapControls != null) mapControls.setVisibility(View.VISIBLE);
         // 高度裁剪默认收起，点击“高度裁剪”按钮展开
@@ -1116,24 +1111,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
     }
 
-    /** 电量按钮高亮与遥测面板显隐联动（overlaysHidden 优先级更高） */
+    /** 电量按钮高亮与遥测面板显隐联动 */
     private void applyTelePanelVisibility() {
-        panels.tele.setVisibility(telePanelVisible && !overlaysHidden ? View.VISIBLE : View.GONE);
+        panels.tele.setVisibility(telePanelVisible ? View.VISIBLE : View.GONE);
         tvBattery.setBackgroundResource(telePanelVisible
                 ? R.drawable.bg_btn_primary : R.drawable.bg_chip);
-    }
-
-    private void setOverlaysHidden(boolean hidden) {
-        overlaysHidden = hidden;
-        int v = hidden ? View.GONE : View.VISIBLE;
-        // 遥测面板额外受电量按钮开关控制
-        panels.tele.setVisibility(hidden ? View.GONE
-                : (telePanelVisible ? View.VISIBLE : View.GONE));
-        panels.service.setVisibility(v);
-        if (!hidden) selectRightTab(rightTab);
-        clearHint.setVisibility(hidden && viewMode == VIEW_CAM ? View.VISIBLE : View.GONE);
-        updateMapControlsVisibility();
-        updateVideoLayers();
     }
 
     private void switchView(int mode) {
@@ -1142,7 +1124,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         styleSeg(btnViewCam, mode == VIEW_CAM);
         styleSeg(btnViewMap, mode == VIEW_MAP);
         styleSeg(btnViewLive, mode == VIEW_LIVE);
-        if (mode == VIEW_MAP && navTmpMode && !overlaysHidden) {
+        if (mode == VIEW_MAP && navTmpMode) {
             flyMap.setPickMode(layerSel != 0);
             cloudMap.setPickMode(layerSel == 0);
             toast("点击地图选择临时航点");
@@ -1180,7 +1162,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             }
         }
         if (panelMini != null) {
-            boolean showMini = cam && !overlaysHidden;
+            boolean showMini = cam;
             panelMini.setVisibility(showMini ? View.VISIBLE : View.GONE);
             if (showMini) {
                 if (miniContent != null) {
@@ -1210,7 +1192,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 ros2.requestPcdRefresh();
             }
             if (tvMapLayer != null) {
-                tvMapLayer.setVisibility(overlaysHidden ? View.GONE : View.VISIBLE);
+                tvMapLayer.setVisibility(View.VISIBLE);
                 tvMapLayer.setText("🗺 " + (layerSel == 0 ? "点云地图" : flyMap.layerName()) + " ▾");
             }
         } else if (live) {
@@ -1242,8 +1224,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 flyMap.setLayer(layerSel);
             }
             // 点云层与航图层均支持取点，按当前可见图层挂载
-            cloudMap.setPickMode(navTmpMode && layerSel == 0 && !overlaysHidden);
-            flyMap.setPickMode(navTmpMode && layerSel != 0 && !overlaysHidden);
+            cloudMap.setPickMode(navTmpMode && layerSel == 0);
+            flyMap.setPickMode(navTmpMode && layerSel != 0);
             updateVideoLayers();
             toast("图层：" + (layerSel == 0 ? "点云地图" : flyMap.layerName()));
         });
@@ -1500,7 +1482,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (etNavHeight != null) {
             try {
                 float h = Float.parseFloat(etNavHeight.getText().toString().trim());
-                navHeight = Math.max(RobotConfig.NAV_HEIGHT_MIN, Math.min(RobotConfig.NAV_HEIGHT_MAX, h));
+                float clamped = Math.max(RobotConfig.NAV_HEIGHT_MIN, Math.min(RobotConfig.NAV_HEIGHT_MAX, h));
+                if (clamped != h) {
+                    etNavHeight.setText(String.format(Locale.US, "%.1f", clamped));
+                }
+                navHeight = clamped;
             } catch (NumberFormatException ignored) {
                 etNavHeight.setText(String.format(Locale.US, "%.1f", navHeight));
             }
@@ -1632,6 +1618,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         findViewById(R.id.btn_quick_task).setOnClickListener(v -> showQuickTaskDialog());
         filterAll.setOnClickListener(v -> setTaskFilter(null));
         filterPending.setOnClickListener(v -> setTaskFilter("待执行"));
+        filterWaitUpload.setOnClickListener(v -> setTaskFilter("待上传"));
         filterRunning.setOnClickListener(v -> setTaskFilter("执行中"));
         filterDone.setOnClickListener(v -> setTaskFilter("已完成"));
         filterError.setOnClickListener(v -> setTaskFilter("异常"));
@@ -1644,9 +1631,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         btnExecTabMap.setOnClickListener(v -> showExecTab(TAB_MAP));
         btnExecTabLive.setOnClickListener(v -> showExecTab(TAB_LIVE));
         btnExecTabCloud.setOnClickListener(v -> showExecTab(TAB_CLOUD));
+        btnExecTabLog.setOnClickListener(v -> showExecTab(TAB_LOG));
         findViewById(R.id.btn_exec_cloud_refresh).setOnClickListener(v -> ros2.requestGridPcd());
-
-        if (btnExecPause != null) btnExecPause.setOnClickListener(v -> toggleExecPause());
+        btnExecPause.setOnClickListener(v -> toggleExecPause());
+        btnExecStop.setOnClickListener(v -> stopExecTask());
+        btnExecClose.setOnClickListener(v -> hideExec());
     }
     private void setupAdapters() {
         taskAdapter = new TaskAdapter();
@@ -1674,6 +1663,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         findViewById(R.id.btn_media_detail).setOnClickListener(v -> showCloudDetail());
 
         findViewById(R.id.btn_media_delete).setOnClickListener(v -> confirmDeleteCloud());
+
+        findViewById(R.id.btn_media_refresh).setOnClickListener(v -> {
+            lastCloudsLoadMs = 0L;
+            loadCloudsFromDevice(true);
+            refreshMedia();
+            toast("已刷新采集数据");
+        });
     }
 
     private void setTaskFilter(String status) {
@@ -1685,11 +1681,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private void refreshFilters() {
         filterAll.setText("全部 " + store.tasks.size());
         filterPending.setText("待执行 " + store.countTasks("待执行"));
+        filterWaitUpload.setText("待上传 " + store.countTasks("待上传"));
         filterRunning.setText("执行中 " + store.countTasks("执行中"));
         filterDone.setText("已完成 " + store.countTasks("已完成"));
         filterError.setText("异常 " + store.countTasks("异常"));
         setFilterChip(filterAll, taskFilter == null);
         setFilterChip(filterPending, "待执行".equals(taskFilter));
+        setFilterChip(filterWaitUpload, "待上传".equals(taskFilter));
         setFilterChip(filterRunning, "执行中".equals(taskFilter));
         setFilterChip(filterDone, "已完成".equals(taskFilter));
         setFilterChip(filterError, "异常".equals(taskFilter));
@@ -1708,7 +1706,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (selectedTask != null && filteredTasks.contains(selectedTask)) {
             taskAdapter.setSelectedId(selectedTask.id);
             bindTaskDetail(selectedTask);
-        } else if (!filteredTasks.isEmpty()) {
+        } else if (!filteredTasks.isEmpty() && selectedTask == null) {
             selectTask(filteredTasks.get(0));
         } else {
             selectedTask = null;
@@ -1776,7 +1774,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             btnTaskStart.setText("开始任务");
             btnTaskStart.setVisibility(running ? View.GONE : View.VISIBLE);
             btnTaskStop.setVisibility(running ? View.VISIBLE : View.GONE);
-            if (btnTaskDelete != null) btnTaskDelete.setVisibility(t.platform ? View.GONE : View.VISIBLE);
+            // 平台任务由平台管理；执行中的任务禁止删除，避免机载仍在执行而 App 丢失记录
+            if (btnTaskDelete != null) {
+                btnTaskDelete.setVisibility(!t.platform && !running ? View.VISIBLE : View.GONE);
+            }
             if (t.platform) {
                 detailHint.setText("平台下发任务：可离线在 App 执行与停止");
                 detailHint.setVisibility(View.VISIBLE);
@@ -1848,24 +1849,45 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             detailHint.setVisibility(View.VISIBLE);
             return;
         }
-        selectedTask.status = "执行中";
-        selectedTask.paused = false;
-        for (TaskItem.Point p : selectedTask.points) p.done = false;
+        final TaskItem task = selectedTask;
+        task.status = "执行中";
+        task.paused = false;
+        for (TaskItem.Point p : task.points) p.done = false;
         enterAutoForTask();
         // 独立于平台：仅通过机载 robot_app_service 启动本地任务，跑完仅机载本地归档
-        ros2.callRobotCommand("TASK:EXEC:" + buildTaskExecJson(selectedTask), (ok, msg) -> {
-            if (!ok) toast("任务启动失败：" + msg);
-        });
+        ros2.callRobotCommand("TASK:EXEC:" + buildTaskExecJson(task), (ok, msg) -> runOnUiThread(() -> {
+            if (ok) {
+                toast("任务已开始：" + task.name);
+                return;
+            }
+            // 启动失败：回滚状态、模式和详情覆盖层，避免界面显示“执行中”而机载未执行
+            if ("执行中".equals(task.status)) {
+                task.status = "待执行";
+                task.paused = false;
+                if (task == selectedTask) {
+                    hideExec();
+                    // 静默恢复手动，避免复用任务结束提示语
+                    if (autoByTask) {
+                        autoByTask = false;
+                        if (autoMode) applyAutoMode(false, true);
+                    }
+                    refreshFilters();
+                    refreshTasks();
+                    detailHint.setText("任务启动失败：" + msg);
+                    detailHint.setVisibility(View.VISIBLE);
+                }
+            }
+            toast("任务启动失败：" + msg);
+        }));
         refreshFilters();
         refreshTasks();
-        showExec(selectedTask);
-        showTaskWaypointsOnCloud(selectedTask);
-        toast("任务已开始：" + selectedTask.name);
+        showExec(task);
+        showTaskWaypointsOnCloud(task);
     }
 
     /**
      * 组装 robot_app_service 巡航指令 TASK:EXEC:<json>。
-     * 航点为地图归一化坐标 0~1，转换为 ENU 米（z=高度米，d=偏航弧度暂填 0）。
+     * 航点为地图归一化坐标 0~1，转换为 ENU 米（z=高度米，d=偏航角弧度）。
      */
     private static String buildTaskExecJson(TaskItem t) {
         try {
@@ -1889,9 +1911,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     private void stopSelectedTask() {
         if (selectedTask == null) return;
+        // 用户主动停止：状态回落为待执行，而不是与故障混淆的“异常”
         if (selectedTask.buildMap) {
             ros2.callRobotCommand("MAP:STOP", null);
-            selectedTask.status = "异常";
+            selectedTask.status = "待执行";
             selectedTask.paused = false;
             refreshFilters();
             refreshTasks();
@@ -1900,12 +1923,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             return;
         }
         ros2.callRobotCommand("TASK:STOP", null);
-        selectedTask.status = "异常";
+        selectedTask.status = "待执行";
         selectedTask.paused = false;
         refreshFilters();
         refreshTasks();
         leaveAutoAfterTask();
-        toast("任务已终止");
+        toast("任务已停止");
     }
 
     private void confirmDeleteTask() {
@@ -1915,6 +1938,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             detailHint.setText("平台下发任务由平台管理，App 不可删除");
             detailHint.setVisibility(View.VISIBLE);
             toast("平台任务不可在 App 删除");
+            return;
+        }
+        if ("执行中".equals(target.status)) {
+            toast("任务执行中，请先停止再删除");
             return;
         }
         // 删除确认弹窗：白底卡片风格（与任务列表卡片一致）
@@ -2508,7 +2535,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
     private TaskItem createQuickTask(List<TaskItem.Point> points, float defHeight) {
         TaskItem t = new TaskItem();
-        t.id = "QT-" + new SimpleDateFormat("MMddHHmmss", Locale.US).format(new Date());
+        t.id = "QT-" + new SimpleDateFormat("MMddHHmmssSSS", Locale.US).format(new Date());
         t.name = "现场任务 " + new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date());
         t.type = "点云采集";
         t.area = "现场标注";
@@ -2921,12 +2948,16 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             applyMapClip(execMap, cloudMap.isZClipActive(), cloudMap.getClipLo(), cloudMap.getClipHi());
         }
         execOverlay.setVisibility(View.VISIBLE);
-        if (execTitle != null) execTitle.setText(task.name + " · " + task.id);
-        if (execHint != null) execHint.setText(execPaused ? "已暂停" : "执行中");
-        if (execProgress != null) execProgress.setText(task.progressPercent() + "%");
-        // 已采点云页签：去除预设假数据，由页签定时器实时拉取真实点云
+        execTitle.setText(task.name + " · " + task.id);
+        boolean execRunningNow = "执行中".equals(task.status);
+        execHint.setText(execPaused ? "已暂停" : task.status);
+        execProgress.setText(task.progressPercent() + "%");
+        btnExecPause.setText(execPaused ? "继续" : "暂停");
+        btnExecPause.setVisibility(execRunningNow && !task.buildMap ? View.VISIBLE : View.GONE);
+        btnExecStop.setVisibility(execRunningNow ? View.VISIBLE : View.GONE);
+        // 实时点云页签：去除预设假数据，由页签定时器实时拉取机载当前点云
         execCloud.setCloud(null, 0);
-        execCloudInfo.setText("已采点云：拉取中…");
+        execCloudInfo.setText("机载当前实时点云：拉取中…");
         refreshAllZPanels();
         execLog.clear();
         execLog.add(new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date())
@@ -2966,7 +2997,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         setTabChip(btnExecTabMap, tab == TAB_MAP);
         setTabChip(btnExecTabLive, tab == TAB_LIVE);
         setTabChip(btnExecTabCloud, tab == TAB_CLOUD);
-
+        setTabChip(btnExecTabLog, tab == TAB_LOG);
     }
 
     private void setTabChip(TextView v, boolean selected) {
@@ -3001,14 +3032,14 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             toast("建图任务不支持暂停/恢复");
             return;
         }
-        if (execTask.platform) {
-            toast("平台任务由平台控制，App 不可暂停/恢复");
+        if (!"执行中".equals(execTask.status)) {
+            toast("任务未在执行中");
             return;
         }
         execPaused = !execPaused;
         execTask.paused = execPaused;
         btnExecPause.setText(execPaused ? "继续" : "暂停");
-        if (execHint != null) execHint.setText(execPaused ? "已暂停" : "执行中");
+        execHint.setText(execPaused ? "已暂停" : "执行中");
         ros2.callRobotCommand(execPaused ? "MISSION:pause" : "MISSION:resume", null);
         appendExecLog((execPaused ? "任务已暂停" : "任务已恢复") + " · " + execTask.id);
         refreshTasks();
@@ -3016,19 +3047,22 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     private void stopExecTask() {
         if (execTask == null) return;
-        if (execTask.platform) {
-            toast("平台任务由平台控制，App 不可终止");
+        if (!"执行中".equals(execTask.status)) {
+            toast("任务未在执行中");
             return;
         }
-        execTask.status = "异常";
-        execTask.paused = false;
-        ros2.callRobotCommand("MISSION:stop", null);
-        appendExecLog("任务已终止 · " + execTask.id);
+        final TaskItem task = execTask;
+        // 平台下发任务与本地任务一致：离线也可由 App 停止
+        ros2.callRobotCommand(task.buildMap ? "MAP:STOP" : "TASK:STOP", null);
+        task.status = "待执行";
+        task.paused = false;
+        appendExecLog("任务已停止 · " + task.id);
         hideExec();
         syncWaypointsToCloud();
+        leaveAutoAfterTask();
         refreshFilters();
         refreshTasks();
-        toast("任务已终止");
+        toast(task.buildMap ? "建图任务已停止" : "任务已停止");
     }
 
     private void appendExecLog(String line) {
@@ -3386,6 +3420,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         });
         pageMaps.findViewById(R.id.btn_map_wp_manage).setOnClickListener(
                 v -> showMapMarkOverlay());
+        pageMaps.findViewById(R.id.btn_mapwp_undo).setOnClickListener(v -> {
+            if (mapMarkPicked.isEmpty()) {
+                toast("暂无可撤销的航点");
+                return;
+            }
+            mapMarkPicked.remove(mapMarkPicked.size() - 1);
+            mapMarkTaskGenerated = false;
+            syncMapWpWaypoints();
+            refreshMapMarkInfo();
+            toast("已撤销上一个航点，剩余 " + mapMarkPicked.size() + " 个");
+        });
         pageMaps.findViewById(R.id.btn_mapwp_clear).setOnClickListener(v -> {
             mapMarkPicked.clear();
             mapMarkTaskGenerated = false;
@@ -3466,14 +3511,14 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 false, px, py, RobotConfig.DEFAULT_TASK_HEIGHT_M, w));
         syncMapWpWaypoints();
         refreshMapMarkInfo();
-        toast("已标记航点 " + mapMarkPicked.size());
+        toast("已记录当前位置为航点 " + mapMarkPicked.size());
     }
 
     /** 同步建图标记航点到点云地图并更新左侧按钮角标 */
     private void syncMapWpWaypoints() {
         if (btnMapMark != null) {
             btnMapMark.setText(mapMarkPicked.isEmpty()
-                    ? "标记航点" : "标记航点（" + mapMarkPicked.size() + "）");
+                    ? "记录当前位置" : "记录当前位置（" + mapMarkPicked.size() + "）");
         }
         if (mapWpMap == null) return;
         int n = mapMarkPicked.size();
@@ -3513,14 +3558,14 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         TaskItem t = createMapMarkTask(mapMarkPicked);
         saveQuickTaskToService(t);
         toast((manual ? "已生成任务：" : "建图完成，已生成任务：") + t.name
-                + "（" + t.points.size() + " 个航点，可在「标记航点」导出 JSON）");
+                + "（" + t.points.size() + " 个航点，可在「航点管理」导出 JSON）");
     }
 
     /** 由建图标记航点创建任务（与现场建任务同一数据模型，可执行/编辑/导出） */
     private TaskItem createMapMarkTask(List<TaskItem.Point> points) {
         TaskItem t = new TaskItem();
         Date now = new Date();
-        t.id = "QT-" + new SimpleDateFormat("MMddHHmmss", Locale.US).format(now);
+        t.id = "QT-" + new SimpleDateFormat("MMddHHmmssSSS", Locale.US).format(now);
         String mapName = mapBuildName == null ? "" : mapBuildName.trim();
         t.name = (mapName.isEmpty() ? "建图航点任务" : "建图航点任务-" + mapName)
                 + " " + new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(now);
@@ -3724,7 +3769,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         t.setTypeface(null, android.graphics.Typeface.BOLD);
         c.addView(t);
         TextView msg = new TextView(this);
-        msg.setText("确定删除地图「" + m.name + "」？其点云、栅格图及地图文件夹将一并删除。");
+        msg.setText("确定删除地图「" + m.name + "」？其点云、栅格图及地图文件夹将一并删除。"
+                + (m.md5.equals(homeMapMd5) ? "\n\n该地图是当前首页地图，删除后将自动切换到其它地图。" : ""));
         msg.setTextColor(0xFF475467);
         msg.setTextSize(17f);
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
@@ -4111,11 +4157,25 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         pageTasks.setVisibility(target == PAGE_TASKS ? View.VISIBLE : View.GONE);
         pageMedia.setVisibility(target == PAGE_MEDIA ? View.VISIBLE : View.GONE);
         pageMaps.setVisibility(target == PAGE_MAPS ? View.VISIBLE : View.GONE);
-        // 离开地图管理页时关闭实时点云/标记航点覆盖层并停止定时拉取
+        // 切换页面时关闭属于其它页面的覆盖层，避免返回后残留
+        if (target != PAGE_TASKS) {
+            if (quickOverlay.getVisibility() == View.VISIBLE) hideQuickTask();
+            if (execOverlay.getVisibility() == View.VISIBLE) hideExec();
+        }
+        if (target != PAGE_MEDIA && cloudOverlay.getVisibility() == View.VISIBLE) hideCloudDetail();
+        // 离开地图管理页时关闭实时点云/标记航点/地图详情覆盖层并停止定时拉取
         if (target != PAGE_MAPS) {
-            if (mapLiveTimerOn) hideMapLiveCloud();
+            if (mapLiveOverlay != null && mapLiveOverlay.getVisibility() == View.VISIBLE) {
+                hideMapLiveCloud();
+            }
             if (mapWpOverlay != null && mapWpOverlay.getVisibility() == View.VISIBLE) {
                 hideMapMarkOverlay();
+            }
+            if (mapCloudOverlay != null && mapCloudOverlay.getVisibility() == View.VISIBLE) {
+                hideMapDetail();
+            }
+            if (mapImgViewer != null && mapImgViewer.getVisibility() == View.VISIBLE) {
+                mapImgViewer.setVisibility(View.GONE);
             }
         }
         btnTasks.setBackgroundResource(target == PAGE_TASKS ? R.drawable.bg_btn_primary : R.drawable.bg_chip);
@@ -4142,26 +4202,44 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         updateMapControlsVisibility();
     }
 
+    /** 依次关闭当前页面上的覆盖层；关闭了任一覆盖层返回 true（顶栏返回与物理返回共用） */
+    private boolean handleOverlayBack() {
+        if (quickOverlay.getVisibility() == View.VISIBLE) {
+            hideQuickTask();
+            return true;
+        }
+        if (mapWpOverlay != null && mapWpOverlay.getVisibility() == View.VISIBLE) {
+            hideMapMarkOverlay();
+            return true;
+        }
+        if (mapLiveOverlay != null && mapLiveOverlay.getVisibility() == View.VISIBLE) {
+            hideMapLiveCloud();
+            return true;
+        }
+        if (mapImgViewer != null && mapImgViewer.getVisibility() == View.VISIBLE) {
+            mapImgViewer.setVisibility(View.GONE);
+            return true;
+        }
+        if (cloudOverlay.getVisibility() == View.VISIBLE) {
+            hideCloudDetail();
+            return true;
+        }
+        if (mapCloudOverlay != null && mapCloudOverlay.getVisibility() == View.VISIBLE) {
+            hideMapDetail();
+            return true;
+        }
+        if (execOverlay.getVisibility() == View.VISIBLE) {
+            hideExec();
+            return true;
+        }
+        return false;
+    }
+
     private void setupBackHandler() {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (quickOverlay.getVisibility() == View.VISIBLE) {
-                    hideQuickTask();
-                    return;
-                }
-                if (mapWpOverlay != null && mapWpOverlay.getVisibility() == View.VISIBLE) {
-                    hideMapMarkOverlay();
-                    return;
-                }
-                if (cloudOverlay.getVisibility() == View.VISIBLE) {
-                    hideCloudDetail();
-                    return;
-                }
-                if (execOverlay.getVisibility() == View.VISIBLE) {
-                    hideExec();
-                    return;
-                }
+                if (handleOverlayBack()) return;
                 if (page == PAGE_MAPS) {
                     showPage(PAGE_TASKS);
                     return;
@@ -4495,10 +4573,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 }
             }
             if (count > 0) {
-                execCloudInfo.setText("已采点云：" + count + " 点 · "
+                execCloudInfo.setText("机载当前实时点云：" + count + " 点 · "
                         + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + " 刷新");
             } else {
-                execCloudInfo.setText("已采点云：暂无数据");
+                execCloudInfo.setText("机载当前实时点云：暂无数据");
             }
             refreshAllZPanels();
         });
@@ -4673,7 +4751,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (execMap != null) execMap.setPlanPath(null, null);
             syncWaypointsToCloud();
             leaveAutoAfterTask();
-        } else if ("ABORTED".equals(e) || "CANCELED".equals(e)
+        } else if ("CANCELED".equals(e)) {
+            // 用户主动停止（App/平台）不是故障，回落到可再次执行的待执行状态
+            task.status = "待执行";
+            task.paused = false;
+            cloudMap.setPlanPath(null, null);
+            if (execMap != null) execMap.setPlanPath(null, null);
+            syncWaypointsToCloud();
+            leaveAutoAfterTask();
+        } else if ("ABORTED".equals(e)
                 || "REJECTED".equals(e) || "GOAL_UNREACHABLE".equals(e)) {
             task.status = "异常";
             task.paused = false;
@@ -4695,12 +4781,16 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 task.points.get(i).done = i < done;
             }
         }
-        // 执行详情弹窗同步刷新（若有进度 UI 则更新）
+        // 执行详情弹窗同步刷新（进度/状态/操作按钮）
         if (execTask == task) {
+            boolean stillRunning = "执行中".equals(task.status);
             execPaused = task.paused;
-            if (btnExecPause != null) btnExecPause.setText(execPaused ? "继续" : "暂停");
-            if (execHint != null) execHint.setText(execPaused ? "已暂停悬停" : "执行中 " + progress + "%");
-            if (execProgress != null) execProgress.setText(Math.max(progress, 0) + "%");
+            btnExecPause.setText(execPaused ? "继续" : "暂停");
+            btnExecPause.setVisibility(stillRunning && !task.buildMap ? View.VISIBLE : View.GONE);
+            btnExecStop.setVisibility(stillRunning ? View.VISIBLE : View.GONE);
+            execHint.setText(!stillRunning ? task.status
+                    : (execPaused ? "已暂停悬停" : "执行中 " + progress + "%"));
+            execProgress.setText(Math.max(progress, 0) + "%");
         }
         appendExecLog("任务事件 " + event
                 + (message == null || message.isEmpty() ? "" : " · " + message));

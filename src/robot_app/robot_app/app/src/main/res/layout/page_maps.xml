@@ -354,7 +354,7 @@
                     android:gravity="center"
                     android:paddingStart="21dp"
                     android:paddingEnd="21dp"
-                    android:text="标记航点"
+                    android:text="记录当前位置"
                     android:textColor="#475467"
                     android:textSize="18sp" />
 
@@ -460,7 +460,7 @@
                 android:paddingTop="9dp"
                 android:paddingEnd="15dp"
                 android:paddingBottom="9dp"
-                android:text="点击点云地图标记航点，默认高度 3m\n建图完成后自动生成任务"
+                android:text="点击点云地图标记航点，默认高度 3m\n实时点云页「记录当前位置」可一键记录\n建图完成后自动生成任务"
                 android:textColor="#D0E3FF"
                 android:textSize="16.5sp" />
 
@@ -470,6 +470,18 @@
                 android:layout_gravity="bottom|end"
                 android:layout_margin="21dp"
                 android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btn_mapwp_undo"
+                    android:layout_width="wrap_content"
+                    android:layout_height="45dp"
+                    android:background="@drawable/bg_btn_white"
+                    android:gravity="center"
+                    android:paddingStart="21dp"
+                    android:paddingEnd="21dp"
+                    android:text="撤销上一步"
+                    android:textColor="#475467"
+                    android:textSize="18sp" />
 
                 <TextView
                     android:id="@+id/btn_mapwp_clear"

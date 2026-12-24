@@ -38,6 +38,19 @@
                 android:text="共 0 项"
                 android:textColor="#667085"
                 android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/btn_media_refresh"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="15dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="21dp"
+                android:paddingEnd="21dp"
+                android:text="刷新"
+                android:textColor="#475467"
+                android:textSize="18sp" />
         </LinearLayout>
 
         <View

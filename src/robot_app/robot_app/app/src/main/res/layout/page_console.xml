@@ -1057,19 +1057,4 @@
         android:textColor="#FFFFFF"
         android:textSize="19.5sp"
         android:visibility="gone" />
-
-    <TextView
-        android:id="@+id/clear_hint"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center"
-        android:background="@drawable/bg_clear"
-        android:paddingStart="24dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="24dp"
-        android:paddingBottom="12dp"
-        android:text="已清屏 · 点击恢复浮层"
-        android:textColor="#D0D5DD"
-        android:textSize="19.5sp"
-        android:visibility="gone" />
 </FrameLayout>
