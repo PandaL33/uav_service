@@ -2,8 +2,9 @@
 # -*- coding: utf-8 -*-
 """已采点云缓存与转发（RK3588 机载）。
 
-- 订阅 /grid_map/occupancy_inflate/web_processed（sensor_msgs/PointCloud2，
-  采集链路处理后的已采点云），解析 xyz 字段并**逐帧累积**成整幅已采点云
+- 订阅 /lio/cloud_world/web_processed（由 web_pointcloud_bridge 订阅
+  /lio/cloud_world 转换发布，sensor_msgs/PointCloud2），解析 xyz 字段并
+  **逐帧累积**成整幅已采点云
   （采集链路按增量发布，每帧只有几个到几百个新增点，只看最后一帧会只剩 1~2 点）
 - 收到 App 的 CLOUD:GET 指令时，按 /robot_app/pcd_map 相同分块协议发布到
   /robot_app/grid_pcd（RELIABLE + VOLATILE, d=128）
@@ -13,7 +14,9 @@
     {"t": "c", "i": 块序号, "p": [x,y,z, ...]}
 
 排障（CLOUD:GET 返回「暂无已采点云数据」时）：
-- 以 BEST_EFFORT 订阅（可匹配 RELIABLE / BEST_EFFORT 发布端）；
+- 以 RELIABLE 订阅（发布端 web_pointcloud_bridge 也必须是 RELIABLE）：
+  该主题每个体素只发布一次，BEST_EFFORT 错过即永久缺失，必须可靠订阅并在
+  服务启动后常驻后台逐帧累积，且不能对任何帧做限频丢弃；
 - 点云类型由 config.GRID_PCD_SRC_TYPE 决定：同一节点内同一主题名只能存在一种
   消息类型，混用会让 rcl 直接报 incompatible type 并使节点启动失败；
 - diagnose() 汇总发布者数量、实际类型、已收消息数、最后错误、相似主题，
@@ -31,8 +34,8 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud, PointCloud2
 from std_msgs.msg import String
 
-from .config import (GRID_PCD_SRC_TOPIC, GRID_PCD_SRC_TYPE, PCD_CHUNK_POINTS,
-                     PCD_MAX_POINTS, PCD_VOXEL_CELL)
+from .config import (GRID_PCD_SRC_TOPIC, GRID_PCD_SRC_TYPE, GRID_PCD_VOXEL_CELL,
+                     PCD_CHUNK_POINTS, PCD_MAX_POINTS)
 
 logger = logging.getLogger('robot_app_service.grid_pcd_cache')
 
@@ -43,19 +46,16 @@ TOPIC_GRID_PCD = '/robot_app/grid_pcd'
 _DATATYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 2, 5: 4, 6: 4, 7: 4, 8: 8}
 _STRUCT_FMT = {1: 'b', 2: 'B', 3: 'h', 4: 'H', 5: 'i', 6: 'I', 7: 'f', 8: 'd'}
 
-# 采集链路在同一个主题上会发布两种形态的帧：
-#  - 大帧（整幅点云，单帧可达数万点）：解析限频，丢掉中间帧不影响最终结果；
-#  - 小帧（每帧只带本帧新增点，几到几百点）：必须逐帧解析并累积，
-#    否则缓存里只剩最后一帧的几个点（App 会显示「已采点云：1 点」）。
-_BIG_FRAME_POINTS = 20000
-_PARSE_MIN_INTERVAL = 2.0
+# /lio/cloud_world/web_processed 为体素去重后的增量流：每个体素终生只发布一次，
+# 任何一帧被跳过都会导致该帧体素永久缺失，因此所有帧都必须解析并累积，不做限频丢弃。
+# 订阅深度放大并在服务启动时即常驻后台订阅，配合 RELIABLE 防止队列溢出丢帧。
 
 
 class GridPcdCache:
     """已采点云（PointCloud2）缓存与按需分块发布。"""
 
     def __init__(self, node, chunk_pts=PCD_CHUNK_POINTS, max_points=PCD_MAX_POINTS,
-                 cell=PCD_VOXEL_CELL):
+                 cell=GRID_PCD_VOXEL_CELL):
         self.node = node
         self.chunk_pts = chunk_pts
         self.max_points = max_points
@@ -83,18 +83,18 @@ class GridPcdCache:
         # 并让节点在 __init__ 阶段崩溃（/robot_app/command 服务随之消失，
         # App 侧只看到 "Service /robot_app/command does not exist"）。
         # 因此类型由 config.GRID_PCD_SRC_TYPE 决定，PointCloud2 / PointCloud 二选一。
-        sub_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
+        # 增量点云每个体素只发一次，必须 RELIABLE + 大深度常驻订阅，避免丢帧缺块
+        sub_qos = QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE)
         if GRID_PCD_SRC_TYPE == 'PointCloud':
             node.create_subscription(PointCloud, TOPIC_GRID_PCD_SRC,
                                      self._cloud_cb_legacy, sub_qos)
             node.get_logger().info(
-                f'已采点云订阅 {TOPIC_GRID_PCD_SRC}（sensor_msgs/PointCloud）')
+                f'已采点云订阅 {TOPIC_GRID_PCD_SRC}（sensor_msgs/PointCloud, RELIABLE）')
         else:
-            # BEST_EFFORT 可同时匹配 RELIABLE/BEST_EFFORT 发布端
             node.create_subscription(PointCloud2, TOPIC_GRID_PCD_SRC,
                                      self._cloud_cb, sub_qos)
             node.get_logger().info(
-                f'已采点云订阅 {TOPIC_GRID_PCD_SRC}（sensor_msgs/PointCloud2）')
+                f'已采点云订阅 {TOPIC_GRID_PCD_SRC}（sensor_msgs/PointCloud2, RELIABLE）')
 
         # 按需发布：VOLATILE（每帧都是 CLOUD:GET 触发的新数据，无需缓存历史）
         pub_qos = QoSProfile(depth=128, reliability=ReliabilityPolicy.RELIABLE)
@@ -110,12 +110,6 @@ class GridPcdCache:
                 f'point_step={msg.point_step}, row_step={msg.row_step}, '
                 f'fields={[f.name for f in msg.fields]}, data={len(msg.data)}B')
 
-        if max(0, msg.width) * max(1, msg.height) > _BIG_FRAME_POINTS:
-            now = time.monotonic()
-            if now - self._last_parse < _PARSE_MIN_INTERVAL:
-                self._parse_skipped += 1
-                return
-            self._last_parse = now
         try:
             pts, raw_n = self._parse_xyz(msg)
         except Exception as e:
@@ -128,12 +122,6 @@ class GridPcdCache:
         """兼容 sensor_msgs/PointCloud（points 为 Point32 数组）。"""
         self._msg_count += 1
         self._last_msg_ts = time.monotonic()
-        if len(msg.points) > _BIG_FRAME_POINTS:
-            now = time.monotonic()
-            if now - self._last_parse < _PARSE_MIN_INTERVAL:
-                self._parse_skipped += 1
-                return
-            self._last_parse = now
         pts = [(p.x, p.y, p.z) for p in msg.points
                if math.isfinite(p.x) and math.isfinite(p.y) and math.isfinite(p.z)]
         self._accept_points(pts, len(msg.points))
@@ -163,7 +151,7 @@ class GridPcdCache:
         added = 0
         cell = self._eff_cell
         for p in pts:
-            k = (int(p[0] / cell), int(p[1] / cell), int(p[2] / cell))
+            k = (math.floor(p[0] / cell), math.floor(p[1] / cell), math.floor(p[2] / cell))
             if k not in self._voxels:
                 self._voxels[k] = p
                 added += 1
@@ -171,7 +159,7 @@ class GridPcdCache:
             cell = self._eff_cell = self._eff_cell * 1.5
             merged = {}
             for p in self._voxels.values():
-                k = (int(p[0] / cell), int(p[1] / cell), int(p[2] / cell))
+                k = (math.floor(p[0] / cell), math.floor(p[1] / cell), math.floor(p[2] / cell))
                 merged.setdefault(k, p)
             self._voxels = merged
             self.node.get_logger().info(

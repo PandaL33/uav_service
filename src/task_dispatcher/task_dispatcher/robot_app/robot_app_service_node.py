@@ -28,7 +28,7 @@
   WAYPT:PRESETS                       获取返航预设点列表（JSON）
   CLOUDS:DAYS                         采集数据日期树（扫描 <PCD_ARCHIVE_DIR>/<点云MD5>/pcd/{yyyy-MM}/{yyyy-MM-dd}）
   CLOUDS:LIST[:yyyy-MM-dd]            采集数据点云列表（文件名/大小/时间，缺省为全部）
-  CLOUD:GET                           获取累计已采点云（/grid_map/occupancy_inflate/web_processed 逐帧累积），分块发布到 /robot_app/grid_pcd
+  CLOUD:GET                           获取累计已采点云（/lio/cloud_world/web_processed 逐帧累积），分块发布到 /robot_app/grid_pcd
   CLOUD:FILE:GET:<日期/文件名>         下发归档点云文件 1.5m 体素降采样数据，分块发布到 /robot_app/cloud_file
   CLOUD:DEL:<日期/文件名>              删除机载归档点云文件（删除后自动清理空的日/月目录）
   NAV:GOTO:x,y,z[,d]                  手动指点飞行：启动 ego_planner.service 并向 /goal_pose_3d

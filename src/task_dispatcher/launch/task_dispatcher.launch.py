@@ -21,6 +21,8 @@ def _port_in_use(port):
         s.close()
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        # 复用地址：服务刚重启时旧连接可能处于 TIME_WAIT，不代表端口仍被监听
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(('0.0.0.0', port))
         return False
     except OSError:

@@ -107,10 +107,15 @@ PLAN_PATH_TOPIC = '/robot_app/plan_path'
 PLAN_PATH_SAMPLE = 60
 
 # ---------------- 已采点云数据源 ----------------
-# App「已采点云」页签的数据源：采集链路处理后的点云主题。
+# App「已采点云 / 实时点云」的数据源：web_pointcloud_bridge（web_service）默认订阅
+# /lio/cloud_world 并转换发布到 /lio/cloud_world/web_processed。
 # 主题名与采集链路不一致时改这里（robot_app_service 需与采集节点处于同一 DDS 环境：
 # ROS_DOMAIN_ID / RMW_IMPLEMENTATION / ROS_LOCALHOST_ONLY 一致）。
-GRID_PCD_SRC_TOPIC = '/grid_map/occupancy_inflate/web_processed'
+GRID_PCD_SRC_TOPIC = '/lio/cloud_world/web_processed'
+# 实时/已采点云累积体素（独立于地图发布用的 PCD_VOXEL_CELL=1.5m）：
+# web_pointcloud_bridge 已按 0.5m 体素去重增量发布，这里用更细的 0.1m 只做
+# 防重复保护，不再二次抽稀；上限沿用 PCD_MAX_POINTS，超限才自动放大。
+GRID_PCD_VOXEL_CELL = 0.10
 # 该主题的消息类型：'PointCloud2'（grid_map 默认）或 'PointCloud'（老式）。
 # 二者只能选其一——同一节点内同一主题名混用两种类型会让 rcl 报
 # incompatible type 并导致节点启动失败（服务 /robot_app/command 消失）。

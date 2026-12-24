@@ -399,6 +399,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private boolean mapMarkTaskGenerated;
     /** 本轮建图的名称（发起建图时记录，用于生成任务命名） */
     private String mapBuildName = "";
+    /** 地图管理页「开始建图/停止建图」按钮及建图中状态 */
+    private TextView btnMapBuild;
+    private boolean mapBuildActive;
     /** 导出航点 JSON：等待用户选择保存位置后写入的内容 */
     private String pendingExportJson;
     private final ActivityResultLauncher<String> exportWaypointsLauncher =
@@ -3336,7 +3339,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapAdapter.setOnMapClickListener(this::onMapItemClicked);
         mapList.setAdapter(mapAdapter);
 
-        pageMaps.findViewById(R.id.btn_map_build).setOnClickListener(v -> startMapBuild());
+        btnMapBuild = pageMaps.findViewById(R.id.btn_map_build);
+        btnMapBuild.setOnClickListener(v -> {
+            if (mapBuildActive) stopMapBuild();
+            else startMapBuild();
+        });
+        updateMapBuildButton();
         pageMaps.findViewById(R.id.btn_map_refresh).setOnClickListener(v -> loadMapList());
         View mapCleanBtn = pageMaps.findViewById(R.id.btn_map_clean);
         if (mapCleanBtn != null) mapCleanBtn.setOnClickListener(v -> showBuildStoreCleanDialog());
@@ -3876,6 +3884,53 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 .show();
     }
 
+    /** 更新建图按钮状态：未建图为「开始建图」，建图中为「停止建图」 */
+    private void updateMapBuildButton() {
+        if (btnMapBuild == null) return;
+        btnMapBuild.setText(mapBuildActive ? "停止建图" : "开始建图");
+        btnMapBuild.setBackgroundResource(mapBuildActive
+                ? R.drawable.bg_btn_danger : R.drawable.bg_btn_primary);
+    }
+
+    private void setMapBuildActive(boolean active) {
+        if (mapBuildActive == active) return;
+        mapBuildActive = active;
+        updateMapBuildButton();
+    }
+
+    /** 进入地图页时同步机载建图状态（App 重启后可恢复停止按钮） */
+    private void syncMapBuildStateFromDevice() {
+        if (destroyFlag || ros2 == null || !ros2.isOnline()) return;
+        ros2.callRobotCommand("MAP:STATUS", (ok, msg) -> runOnUiThread(() -> {
+            if (destroyFlag || !ok) return;
+            boolean running = msg != null && msg.contains("执行中");
+            setMapBuildActive(running);
+            if (running && tvMapStatus != null) {
+                tvMapStatus.setText("建图任务执行中…");
+            }
+        }));
+    }
+
+    /** 停止当前建图任务（MAP:STOP，机载中止采集/保存并回传 CANCELED 事件）。 */
+    private void stopMapBuild() {
+        if (ros2 == null || !ros2.isOnline()) {
+            toast("链路未连接，无法停止建图");
+            return;
+        }
+        if (tvMapStatus != null) tvMapStatus.setText("正在停止建图…");
+        ros2.callRobotCommand("MAP:STOP", (ok, msg) -> runOnUiThread(() -> {
+            if (ok) {
+                setMapBuildActive(false);
+                if (tvMapStatus != null) tvMapStatus.setText("已停止建图任务");
+                toast("已停止建图任务");
+            } else {
+                if (tvMapStatus != null) tvMapStatus.setText("停止建图失败：" + msg);
+                toast("停止建图失败：" + msg);
+                syncMapBuildStateFromDevice();
+            }
+        }));
+    }
+
     /** 发起建图任务（MAP:START[:<名称>]，机载受理后事件经 /robot_app/task_event 回传）。 */
     private void startMapBuild() {
         if (mapBuilding) {
@@ -3892,11 +3947,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         final String cmd = name.isEmpty() ? "MAP:START" : "MAP:START:" + name;
         ros2.callRobotCommand(cmd, (ok, msg) -> runOnUiThread(() -> {
             mapBuilding = false;
+            if (ok) setMapBuildActive(true);
             if (tvMapStatus != null) {
                 tvMapStatus.setText(ok ? "建图任务已受理，等待起飞…"
                         : "建图发起失败：" + msg);
             }
             toast(ok ? "建图任务已发起" : "建图发起失败：" + msg);
+            if (!ok) syncMapBuildStateFromDevice();
         }));
     }
 
@@ -3989,6 +4046,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (tvMapStatus == null) return;
         switch (event) {
             case "STARTED":
+                setMapBuildActive(true);
                 tvMapStatus.setText("建图任务已开始，等待起飞…");
                 // 新一轮建图开始：清空上一轮遗留标记，避免与上次任务混淆
                 if (!mapMarkPicked.isEmpty()) {
@@ -3999,10 +4057,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 mapMarkTaskGenerated = false;
                 break;
             case "IN_PROGRESS":
+                setMapBuildActive(true);
                 tvMapStatus.setText(message == null || message.isEmpty()
                         ? "建图进行中…" : message);
                 break;
             case "COMPLETED":
+                setMapBuildActive(false);
                 tvMapStatus.setText("建图完成"
                         + (message == null || message.isEmpty() ? "" : "：" + message));
                 loadMapList();
@@ -4013,6 +4073,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             case "ABORTED":
             case "CANCELED":
             case "REJECTED":
+                setMapBuildActive(false);
                 tvMapStatus.setText("建图任务结束："
                         + (message == null || message.isEmpty() ? event : message));
                 break;
@@ -4049,7 +4110,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         btnViewLive.setVisibility(barVisibility);
         btnMode.setVisibility(barVisibility);
         if (target == PAGE_TASKS) refreshTasks();
-        if (target == PAGE_MAPS) loadMapList();
+        if (target == PAGE_MAPS) {
+            loadMapList();
+            syncMapBuildStateFromDevice();
+        }
         if (target == PAGE_MEDIA) {
             loadCloudsFromDevice(false);
             refreshMedia();
