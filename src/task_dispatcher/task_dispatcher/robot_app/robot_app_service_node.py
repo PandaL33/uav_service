@@ -489,13 +489,16 @@ class RobotAppServiceNode(Node):
             return self._handle_cloud_del(parts)
         if len(parts) < 2 or parts[1].upper() != 'GET':
             return False, '格式应为 CLOUD:GET'
-        # 尚未缓存时短暂等待首帧（采集链路持续发布，正常 1 帧内即可命中）
-        if not self.grid_pcd.has_data() and self.grid_pcd.publisher_count() > 0:
-            self.grid_pcd.wait_for_data(2.0)
+        # 非阻塞：没有缓存立即返回，由 App 下次定时刷新再取。
+        # 不能在此阻塞等待（原 wait_for_data(2.0) 会占住单线程 executor，
+        # 连续 CLOUD:GET 时导致 MAP:LIST / MAP:START / MAP:STATUS 等指令排队超时）。
         if not self.grid_pcd.has_data():
             reason = self.grid_pcd.diagnose()
-            self.get_logger().warning(
-                f'已采点云请求失败: {reason} | {self.grid_pcd.stats()}')
+            now = time.monotonic()
+            if now - getattr(self, '_last_cloud_get_warn', 0.0) > 5.0:
+                self._last_cloud_get_warn = now
+                self.get_logger().warning(
+                    f'已采点云请求失败: {reason} | {self.grid_pcd.stats()}')
             return False, '暂无已采点云数据：' + reason
         threading.Thread(target=self._publish_grid_pcd, daemon=True).start()
         return True, f'已请求发布已采点云（累计 {self.grid_pcd.stats()["cached"]} 点）'

@@ -53,7 +53,7 @@ public class TaskItem {
     public String creator;
     public String createdAt;
     public boolean paused;
-    /** 平台下发任务：由平台控制执行与状态，App 仅只读展示 */
+    /** 平台下发任务：App 可离线执行与停止，联网时同步平台状态 */
     public boolean platform;
     /** 平台下发建图任务：可离线执行，完成后本地保存点云，联网自动上传平台 */
     public boolean buildMap;

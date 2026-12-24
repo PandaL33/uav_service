@@ -228,7 +228,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         @Override
         public void run() {
             if (destroyFlag) return;
-            if (ros2 != null && online && (viewMode == VIEW_LIVE
+            if (ros2 != null && online && page == PAGE_CONSOLE
+                    && (viewMode == VIEW_LIVE
                     || (viewMode == VIEW_CAM && miniType == 2 && !miniCollapsed && !overlaysHidden))) {
                 ros2.requestGridPcd();
             }
@@ -1738,7 +1739,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         String sourceLine = "";
         if (t.platform) {
             sourceLine = t.buildMap ? "\n来源：平台下发建图（可离线执行）"
-                    : "\n来源：平台下发（只读）";
+                    : "\n来源：平台下发（可离线执行/停止）";
         }
         detailInfo.setText("任务编号：" + t.id
                 + "\n类型：" + t.type
@@ -1770,20 +1771,18 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             else if ("待上传".equals(t.status)) hint = "离线建图已完成，点云已保存，联网后自动上传平台";
             detailHint.setText(hint);
             detailHint.setVisibility(View.VISIBLE);
-        } else if (t.platform) {
-            // 平台下发巡航任务：由平台控制执行与状态，App 仅只读展示
-            btnTaskStart.setText("开始任务");
-            btnTaskStart.setVisibility(View.GONE);
-            btnTaskStop.setVisibility(View.GONE);
-            if (btnTaskDelete != null) btnTaskDelete.setVisibility(View.GONE);
-            detailHint.setText("平台下发任务：由平台控制执行，App 仅显示状态");
-            detailHint.setVisibility(View.VISIBLE);
         } else {
+            // 平台下发巡航任务与本地任务一致：App 可离线执行和停止（联网时平台仍可下发/同步）
             btnTaskStart.setText("开始任务");
             btnTaskStart.setVisibility(running ? View.GONE : View.VISIBLE);
             btnTaskStop.setVisibility(running ? View.VISIBLE : View.GONE);
-            if (btnTaskDelete != null) btnTaskDelete.setVisibility(View.VISIBLE);
-            detailHint.setVisibility(View.GONE);
+            if (btnTaskDelete != null) btnTaskDelete.setVisibility(t.platform ? View.GONE : View.VISIBLE);
+            if (t.platform) {
+                detailHint.setText("平台下发任务：可离线在 App 执行与停止");
+                detailHint.setVisibility(View.VISIBLE);
+            } else {
+                detailHint.setVisibility(View.GONE);
+            }
         }
     }
 
@@ -1837,12 +1836,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                     toast("建图任务已开始：" + selectedTask.name);
                 }
             }));
-            return;
-        }
-        if (selectedTask.platform) {
-            detailHint.setText("平台下发任务由平台控制执行，App 仅查看状态");
-            detailHint.setVisibility(View.VISIBLE);
-            toast("平台任务由平台控制，App 不可执行");
             return;
         }
         if (!online) {
@@ -1906,13 +1899,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             toast("建图任务已停止");
             return;
         }
-        if (selectedTask.platform) {
-            detailHint.setText("平台下发任务由平台控制，App 仅查看状态");
-            detailHint.setVisibility(View.VISIBLE);
-            toast("平台任务由平台控制，App 不可终止");
-            return;
-        }
-        ros2.callRobotCommand("MISSION:stop", null);
+        ros2.callRobotCommand("TASK:STOP", null);
         selectedTask.status = "异常";
         selectedTask.paused = false;
         refreshFilters();
@@ -3390,7 +3377,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapWpMap.setPickMode(true);
         mapWpMap.setPadMarker(true);
         mapWpMap.setOnPointPickListener(this::addMapMarkPoint);
-        btnMapMark.setOnClickListener(v -> showMapMarkOverlay());
+        // 实时点云页「标记航点」：一键把无人机当前位置设为航点；
+        // 长按打开原有的建图标记航点页（手动点选/清空/导出/生成任务）。
+        btnMapMark.setOnClickListener(v -> addCurrentUavWaypoint());
+        btnMapMark.setOnLongClickListener(v -> {
+            showMapMarkOverlay();
+            return true;
+        });
+        pageMaps.findViewById(R.id.btn_map_wp_manage).setOnClickListener(
+                v -> showMapMarkOverlay());
         pageMaps.findViewById(R.id.btn_mapwp_clear).setOnClickListener(v -> {
             mapMarkPicked.clear();
             mapMarkTaskGenerated = false;
@@ -3424,6 +3419,32 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private void hideMapMarkOverlay() {
         if (mapWpOverlay != null) mapWpOverlay.setVisibility(View.GONE);
         syncMapLiveTimer(false);
+    }
+
+    /** 一键把无人机当前 ENU 位置加入建图标记航点 */
+    private void addCurrentUavWaypoint() {
+        Telemetry t = latestTelemetry;
+        if (t == null || t.timestampMs <= 0) {
+            toast("暂未获取到无人机当前位置");
+            return;
+        }
+        float x, y;
+        if (!Float.isNaN(t.posX) && !Float.isNaN(t.posY)) {
+            // 优先使用与点云同帧的 /pcl_pose
+            x = t.posX;
+            y = t.posY;
+        } else {
+            // 无 /pcl_pose 时回退遥测中的 PX4 本地 ENU 位置
+            x = (t.mapX - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+            y = (t.mapY - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        }
+        float nx = metersToNorm(x);
+        float ny = metersToNorm(y);
+        if (nx < 0f || nx > 1f || ny < 0f || ny > 1f) {
+            toast("无人机当前位置超出地图范围");
+            return;
+        }
+        addMapMarkPoint(nx, ny);
     }
 
     /** 点击点云地图添加建图航点（默认高度 3m，航向按上一航点→本航点自动推算） */
