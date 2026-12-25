@@ -140,9 +140,13 @@ public class TaskItem {
                 || "平台建图".equals(t.type);
         JSONArray ps = o.optJSONArray("points");
         if (ps != null) {
+            boolean[] autoYaw = new boolean[ps.length()];
             for (int i = 0; i < ps.length(); i++) {
                 JSONObject po = ps.optJSONObject(i);
-                if (po == null) continue;
+                if (po == null) {
+                    autoYaw[i] = true;
+                    continue;
+                }
                 String pname = po.optString("name", "");
                 if (pname.isEmpty()) pname = "航点" + (i + 1);
                 boolean hasHeight = po.has("height");
@@ -152,16 +156,62 @@ public class TaskItem {
                     x = (float) (po.optDouble("x") / (2.0 * RobotConfig.MAP_RANGE_M) + 0.5);
                     y = (float) (po.optDouble("y") / (2.0 * RobotConfig.MAP_RANGE_M) + 0.5);
                     height = (float) po.optDouble("z", 0);
-                    w = 0f;
+                    // d/yaw/heading 为弧度，必须保留，不能一律归零，否则所有航点朝向相同
+                    Double yawRad = null;
+                    for (String key : new String[]{"d", "yaw", "heading"}) {
+                        if (po.has(key) && !po.isNull(key)) {
+                            double v = po.optDouble(key, Double.NaN);
+                            if (!Double.isNaN(v) && !Double.isInfinite(v)) {
+                                yawRad = v;
+                                break;
+                            }
+                        }
+                    }
+                    if (yawRad != null) {
+                        w = normalizeDeg((float) Math.toDegrees(yawRad));
+                    } else {
+                        w = 0f;
+                        autoYaw[i] = true;
+                    }
                 } else {
                     x = (float) po.optDouble("x");
                     y = (float) po.optDouble("y");
                     height = (float) po.optDouble("height");
-                    w = (float) po.optDouble("w", 0);
+                    if (po.has("w") && !po.isNull("w")) {
+                        w = normalizeDeg((float) po.optDouble("w", 0));
+                    } else if (po.has("d") && !po.isNull("d")) {
+                        w = normalizeDeg((float) Math.toDegrees(po.optDouble("d", 0)));
+                    } else {
+                        w = 0f;
+                        autoYaw[i] = true;
+                    }
                 }
                 t.points.add(new Point(pname, po.optBoolean("done"), x, y, height, w));
             }
+            // 未提供朝向的航点按航线几何自动补方向（首点 0°，其余指向前一航点→本航点）
+            for (int i = 0; i < t.points.size(); i++) {
+                if (!autoYaw[i]) continue;
+                Point cur = t.points.get(i);
+                if (i == 0) {
+                    cur.w = 0f;
+                } else {
+                    Point prev = t.points.get(i - 1);
+                    double dx = (cur.x - prev.x) * 2.0 * RobotConfig.MAP_RANGE_M;
+                    double dy = (cur.y - prev.y) * 2.0 * RobotConfig.MAP_RANGE_M;
+                    if (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6) {
+                        cur.w = normalizeDeg((float) Math.toDegrees(Math.atan2(dy, dx)));
+                    } else {
+                        cur.w = prev.w;
+                    }
+                }
+            }
         }
         return t;
+    }
+
+    private static float normalizeDeg(float d) {
+        while (d > 180f) d -= 360f;
+        while (d < -180f) d += 360f;
+        return d;
     }
 }

@@ -622,6 +622,16 @@ public class PointCloudMapView extends View {
         return deg + 90f;
     }
 
+    /** 航点航向（ENU 米系弧度角，0°=+X 东）投影到屏幕的旋转角：使向上三角指向航向方向。 */
+    private float waypointScreenRotation(float wx, float wy, float wz, float yawDeg) {
+        float sx = projX(wx, wy);
+        float sy = projY(wx, wy, wz);
+        double h = Math.toRadians(yawDeg);
+        float ex = projX(wx + (float) Math.cos(h), wy + (float) Math.sin(h));
+        float ey = projY(wx + (float) Math.cos(h), wy + (float) Math.sin(h), wz);
+        return (float) Math.toDegrees(Math.atan2(ey - sy, ex - sx)) + 90f;
+    }
+
     private float waypointZ(int i) {
         return wpZ != null && i >= 0 && i < wpZ.length ? wpZ[i] : 0f;
     }
@@ -648,7 +658,7 @@ public class PointCloudMapView extends View {
             // 红色三角航点标记：箭头指向航向角（0° 朝北/屏幕上方）
             float head = wpHeads != null && i < wpHeads.length ? wpHeads[i] : 0f;
             canvas.save();
-            canvas.rotate(screenHeadingRotation(wx, wy, wz, head), sx, sy);
+            canvas.rotate(waypointScreenRotation(wx, wy, wz, head), sx, sy);
             wpPath.reset();
             wpPath.moveTo(sx, sy - 13f);
             wpPath.lineTo(sx - 10f, sy + 10f);
