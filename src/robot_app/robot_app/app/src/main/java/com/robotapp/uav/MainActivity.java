@@ -3476,7 +3476,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             toast("无人机当前位置超出地图范围");
             return;
         }
-        addMapMarkPoint(nx, ny);
+        addMapMarkPointAt(nx, ny, normalizeDeg(t.heading));
     }
 
     /** 点击点云地图添加建图航点（默认高度 3m，航向按上一航点→本航点自动推算） */
@@ -3493,12 +3493,19 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 w = prev.w;
             }
         }
+        addMapMarkPointAt(px, py, w);
+    }
+
+    /** 以指定位置和航向添加航点（当前位置记录使用无人机实时 heading） */
+    private void addMapMarkPointAt(float nx, float ny, float yawDeg) {
+        float px = clampNorm(nx), py = clampNorm(ny);
+        float w = normalizeDeg(yawDeg);
         mapMarkPicked.add(new TaskItem.Point(
                 String.format(Locale.US, "P-%02d", mapMarkPicked.size() + 1),
                 false, px, py, RobotConfig.DEFAULT_TASK_HEIGHT_M, w));
         syncMapWpWaypoints();
         refreshMapMarkInfo();
-        toast("已添加航点 " + mapMarkPicked.size() + "（点击点云可继续标记）");
+        toast("已添加航点 " + mapMarkPicked.size() + "（yaw " + Math.round(w) + "°）");
     }
 
     /** 同步建图标记航点到实时点云视图（世界 ENU 米坐标，与点云同一投影） */
@@ -3511,15 +3518,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         float[] xs = new float[n];
         float[] ys = new float[n];
         float[] zs = new float[n];
+        float[] yaws = new float[n];
         String[] labels = new String[n];
         for (int i = 0; i < n; i++) {
             TaskItem.Point p = mapMarkPicked.get(i);
             xs[i] = mapToMeters(p.x);
             ys[i] = mapToMeters(p.y);
             zs[i] = p.height;
+            yaws[i] = p.w;
             labels[i] = p.name;
         }
-        mapLiveCloud.setWaypoints(xs, ys, labels, zs);
+        mapLiveCloud.setWaypoints(xs, ys, labels, zs, yaws);
     }
 
     private void refreshMapMarkInfo() {

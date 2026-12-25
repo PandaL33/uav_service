@@ -12,6 +12,7 @@ import android.view.View;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 
 /**
@@ -35,7 +36,7 @@ public class PointCloudView extends View {
 
     private boolean pickMode;
     private OnPointPickListener pickListener;
-    private float[] wpWx, wpWy, wpWz;
+    private float[] wpWx, wpWy, wpWz, wpYaw;
     private String[] wpLabels;
     private int wpCount;
     private final Paint wpLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -226,20 +227,25 @@ public class PointCloudView extends View {
         pickListener = l;
     }
 
-    /** 同步航点（世界 ENU 米坐标 + 高度米 + 名称），按当前三维投影绘制。 */
-    public void setWaypoints(float[] xs, float[] ys, String[] labels, float[] zs) {
+    /** 同步航点（世界 ENU 米坐标 + 高度米 + 名称 + 航向角 w 度），按当前三维投影绘制。 */
+    public void setWaypoints(float[] xs, float[] ys, String[] labels, float[] zs, float[] yaws) {
         wpCount = xs != null && ys != null ? Math.min(xs.length, ys.length) : 0;
         wpWx = xs;
         wpWy = ys;
         wpLabels = labels;
         wpWz = zs;
+        wpYaw = yaws;
         invalidate();
+    }
+
+    public void setWaypoints(float[] xs, float[] ys, String[] labels, float[] zs) {
+        setWaypoints(xs, ys, labels, zs, null);
     }
 
     /** 清空航点叠加层。 */
     public void clearWaypoints() {
         wpCount = 0;
-        wpWx = wpWy = wpWz = null;
+        wpWx = wpWy = wpWz = wpYaw = null;
         wpLabels = null;
         invalidate();
     }
@@ -462,6 +468,29 @@ public class PointCloudView extends View {
             canvas.drawCircle(ground[0], ground[1], 5f * d, wpPaint);
             wpPaint.setColor(0xFFFF4D4F);
             canvas.drawCircle(ground[0], ground[1], 3f * d, wpPaint);
+            // 航向箭头（地面投影，按 yaw 方向绘制 1.2m 长）
+            float yaw = wpYaw != null && i < wpYaw.length ? wpYaw[i] : 0f;
+            float dirX = Float.NaN, dirY = Float.NaN;
+            if (wpYaw != null) {
+                float rad = (float) Math.toRadians(yaw);
+                float[] tip = new float[2];
+                if (worldToScreen(wx + (float) Math.cos(rad) * 1.2f,
+                        wy + (float) Math.sin(rad) * 1.2f, 0f, tip)) {
+                    dirX = tip[0];
+                    dirY = tip[1];
+                    canvas.drawLine(ground[0], ground[1], dirX, dirY, wpLinePaint);
+                    // 箭头两翼
+                    float vx = dirX - ground[0], vy = dirY - ground[1];
+                    float len = (float) Math.hypot(vx, vy);
+                    if (len > 1e-3f) {
+                        float ux = vx / len, uy = vy / len;
+                        float ax = dirX - ux * 12f * d, ay = dirY - uy * 12f * d;
+                        float px = -uy * 6f * d, py = ux * 6f * d;
+                        canvas.drawLine(dirX, dirY, ax + px, ay + py, wpLinePaint);
+                        canvas.drawLine(dirX, dirY, ax - px, ay - py, wpLinePaint);
+                    }
+                }
+            }
             // 竖直引线连接到航点高度
             canvas.drawLine(ground[0], ground[1], top[0], top[1], wpLinePaint);
             // 航点高度处红色三角
@@ -478,7 +507,10 @@ public class PointCloudView extends View {
             wpPaint.setColor(0xFFFFFFFF);
             canvas.drawPath(p, wpPaint);
             if (wpLabels != null && i < wpLabels.length && wpLabels[i] != null) {
-                canvas.drawText(wpLabels[i], top[0] + 11f * d, top[1] + 6f * d, wpText);
+                String text = wpYaw != null
+                        ? String.format(Locale.US, "%s %.0f°", wpLabels[i], yaw)
+                        : wpLabels[i];
+                canvas.drawText(text, top[0] + 11f * d, top[1] + 6f * d, wpText);
             }
         }
     }
