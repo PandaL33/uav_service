@@ -412,6 +412,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private final List<TaskItem.Point> mapMarkPicked = new ArrayList<>();
     /** 本轮建图标记是否已自动/手动生成过任务（避免 COMPLETED 重复生成） */
     private boolean mapMarkTaskGenerated;
+    /** 由建图标记生成的任务 ID（建图完成默认地图切换后需重新落盘到新地图目录） */
+    private String mapMarkTaskId;
     /** 本轮建图的名称（发起建图时记录，用于生成任务命名） */
     private String mapBuildName = "";
     /** 地图管理页「开始建图/停止建图」按钮及建图中状态 */
@@ -2707,10 +2709,16 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         return t;
     }
 
-    /** 任务 JSON 持久化到机载 RK3588（/robot_app/command -> TASKS:SAVE） */
+    /** 任务 JSON 持久化到机载 RK3588（/robot_app/command -> TASKS:SAVE）；okMsg 为空时静默保存 */
     private void saveTaskToDevice(TaskItem t, String okMsg) {
         ros2.callRobotCommand("TASKS:SAVE:" + t.toJson().toString(), (ok, msg) ->
-                runOnUiThread(() -> toast(ok ? okMsg : "任务已保存（本机暂存），同步机载失败")));
+                runOnUiThread(() -> {
+                    if (okMsg != null) {
+                        toast(ok ? okMsg : "任务已保存（本机暂存），同步机载失败");
+                    } else if (!ok) {
+                        toast("任务同步机载失败，已本机暂存");
+                    }
+                }));
     }
 
     /** 打开任务管理时请求 robot_app_service 获取任务列表（TASKS:LOAD -> 机载 tasks.json） */
@@ -3643,6 +3651,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             }
             mapMarkPicked.remove(mapMarkPicked.size() - 1);
             mapMarkTaskGenerated = false;
+            mapMarkTaskId = null;
             syncMapWpWaypoints();
             refreshMapMarkInfo();
             toast("已撤销上一个航点，剩余 " + mapMarkPicked.size() + " 个");
@@ -3650,6 +3659,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapWpPanel.findViewById(R.id.btn_mapwp_clear).setOnClickListener(v -> {
             mapMarkPicked.clear();
             mapMarkTaskGenerated = false;
+            mapMarkTaskId = null;
             syncMapWpWaypoints();
             refreshMapMarkInfo();
             toast("已清空建图标记航点");
@@ -3776,6 +3786,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         mapMarkTaskGenerated = true;
         TaskItem t = createMapMarkTask(mapMarkPicked);
+        mapMarkTaskId = t.id;
         saveQuickTaskToService(t);
         toast((manual ? "已生成任务：" : "建图完成，已生成任务：") + t.name
                 + "（" + t.points.size() + " 个航点，可在「航点管理」导出 JSON）");
@@ -4363,6 +4374,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                     refreshMapMarkInfo();
                 }
                 mapMarkTaskGenerated = false;
+                mapMarkTaskId = null;
                 break;
             case "IN_PROGRESS":
                 setMapBuildActive(true);
@@ -4377,8 +4389,20 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                         : "建图完成"
                         + (message == null || message.isEmpty() ? "" : "：" + message));
                 loadMapList();
-                if (!testOnly && !mapMarkPicked.isEmpty()) {
-                    generateTaskFromMapMarks(false);
+                if (!testOnly) {
+                    if (!mapMarkPicked.isEmpty() && !mapMarkTaskGenerated) {
+                        generateTaskFromMapMarks(false);
+                    } else if (mapMarkTaskGenerated && mapMarkTaskId != null) {
+                        // 建图完成前生成的任务落在了旧默认地图目录；默认点云已切换到新地图，
+                        // 需重新保存到新地图目录，避免打开任务管理 TASKS:LOAD 后看不到
+                        TaskItem marked = store.findTask(mapMarkTaskId);
+                        if (marked != null) {
+                            saveTaskToDevice(marked, null);
+                            if (ros2 != null) {
+                                ros2.callRobotCommand("TASK:SAVE:" + marked.toJson().toString(), null);
+                            }
+                        }
+                    }
                 }
                 clearRealtimePointClouds();
                 break;

@@ -102,6 +102,12 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
     private volatile float pclX = Float.NaN;
     private volatile float pclY = Float.NaN;
     private volatile float pclZ = Float.NaN;
+    // /lio/odom 兜底位姿（与实时点云同 world 帧，建图模式没有 /pcl_pose 时使用）
+    private volatile float lioX = Float.NaN;
+    private volatile float lioY = Float.NaN;
+    private volatile float lioZ = Float.NaN;
+    private volatile float lioYawDeg = Float.NaN;
+    private volatile long lioLastMs;
 
     // /robot_app/pcd_map 点云拼装状态
     private float[] pcdBuf;
@@ -280,6 +286,8 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         // rosbridge < v2.1.0 不识别 qos 字段时会忽略并使用自动探测 QoS
         send(subscribe(RobotConfig.TOPIC_TELEMETRY, 1, "best_effort", "volatile"));
         send(subscribe(RobotConfig.TOPIC_PCL_POSE, 1, "reliable", "transient_local"));
+        send(subscribe(RobotConfig.TOPIC_LIO_ODOM, "nav_msgs/msg/Odometry",
+                1, "best_effort", "volatile"));
         send(subscribe(RobotConfig.TOPIC_PCD_MAP, 128, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_GRID_PCD, 128, "reliable", "volatile"));
         // 实时点云增量流：与 web_pointcloud_bridge 发布端 QoS(200) RELIABLE VOLATILE 匹配；
@@ -383,6 +391,9 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
                     break;
                 case RobotConfig.TOPIC_PCL_POSE:
                     applyPclPose(data);
+                    break;
+                case RobotConfig.TOPIC_LIO_ODOM:
+                    if (msg != null) applyLioOdom(msg);
                     break;
                 case RobotConfig.TOPIC_PCD_MAP:
                     applyPcdMap(data);
@@ -515,6 +526,38 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
             publishTelemetry();
         } catch (Exception e) {
             Log.w(TAG, "pcl_pose JSON 解析失败: " + json, e);
+        }
+    }
+
+    /** /lio/odom（nav_msgs/Odometry）：建图模式下与实时点云同 world 帧的设备位姿兜底 */
+    private void applyLioOdom(JSONObject msg) {
+        try {
+            JSONObject poseStamped = msg.optJSONObject("pose");
+            JSONObject pose = poseStamped == null ? null : poseStamped.optJSONObject("pose");
+            if (pose == null) return;
+            JSONObject pos = pose.optJSONObject("position");
+            if (pos == null) return;
+            float x = (float) pos.optDouble("x", Float.NaN);
+            float y = (float) pos.optDouble("y", Float.NaN);
+            if (Float.isNaN(x) || Float.isNaN(y)) return;
+            lioX = x;
+            lioY = y;
+            lioZ = (float) pos.optDouble("z", Float.NaN);
+            JSONObject q = pose.optJSONObject("orientation");
+            if (q != null) {
+                double qx = q.optDouble("x", 0.0), qy = q.optDouble("y", 0.0);
+                double qz = q.optDouble("z", 0.0), qw = q.optDouble("w", 1.0);
+                double siny = 2.0 * (qw * qz + qx * qy);
+                double cosy = 1.0 - 2.0 * (qy * qy + qz * qz);
+                float deg = (float) Math.toDegrees(Math.atan2(siny, cosy));
+                deg %= 360f;
+                if (deg < 0f) deg += 360f;
+                lioYawDeg = deg;
+            }
+            lioLastMs = System.currentTimeMillis();
+            publishTelemetry();
+        } catch (Exception e) {
+            Log.w(TAG, "lio odom 解析失败", e);
         }
     }
 
@@ -875,20 +918,38 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
     private void publishTelemetry() {
         long now = System.currentTimeMillis();
         lastTelemetryMs = now;
-        // 优先使用 /pcl_pose 定位数据（与机载 uav_service 一致），未收到时回退 PX4 本地位置
+        // 优先使用 /pcl_pose 定位数据（与机载 uav_service 一致）；
+        // 建图模式未启动定位服务时用 Super-LIO /lio/odom（与实时点云同 world 帧）兜底，
+        // 最后才回退 PX4 本地位置（不同坐标帧，仅用于非点云显示）
+        boolean hasLio = !Float.isNaN(lioX) && !Float.isNaN(lioY)
+                && (now - lioLastMs < 3000);
         boolean hasPcl = !Float.isNaN(pclX) && !Float.isNaN(pclY);
-        float posX = hasPcl ? pclX : localX;
-        float posY = hasPcl ? pclY : localY;
-        // 点云地图标记专用：仅 /pcl_pose 有效时提供米制坐标（与点云同帧，不回退 PX4）
-        telemetry.posX = hasPcl ? pclX : Float.NaN;
-        telemetry.posY = hasPcl ? pclY : Float.NaN;
-        telemetry.altitude = !Float.isNaN(pclZ) ? pclZ : -localZ;
+        float posX, posY, hdg;
+        if (hasPcl) {
+            posX = pclX;
+            posY = pclY;
+            hdg = resolveHeading();
+        } else if (hasLio) {
+            posX = lioX;
+            posY = lioY;
+            hdg = !Float.isNaN(lioYawDeg) ? lioYawDeg : resolveHeading();
+        } else {
+            posX = localX;
+            posY = localY;
+            hdg = resolveHeading();
+        }
+        // 点云地图标记专用：仅定位同帧有效时提供米制坐标（不回退 PX4 本地坐标）
+        boolean hasPointPos = hasPcl || hasLio;
+        telemetry.posX = hasPointPos ? posX : Float.NaN;
+        telemetry.posY = hasPointPos ? posY : Float.NaN;
+        telemetry.altitude = !Float.isNaN(pclZ) ? pclZ
+                : (hasLio && !Float.isNaN(lioZ) ? lioZ : -localZ);
         telemetry.distance = (float) Math.hypot(posX, posY);
         telemetry.speed = (float) Math.hypot(vx, vy);
         telemetry.failsafe = failsafe;
         telemetry.armingState = armingState;
         telemetry.navState = navState;
-        telemetry.heading = resolveHeading();
+        telemetry.heading = hdg;
         telemetry.timestampMs = now;
         telemetry.mapX = 0.5f + posX / (2f * RobotConfig.MAP_RANGE_M);
         telemetry.mapY = 0.5f + posY / (2f * RobotConfig.MAP_RANGE_M);

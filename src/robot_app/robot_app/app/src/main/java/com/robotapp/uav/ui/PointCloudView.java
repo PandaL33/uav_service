@@ -296,7 +296,13 @@ public class PointCloudView extends View {
     public boolean isShowTf() { return showTf; }
 
     public void setViewMode(int mode) {
-        viewMode = ((mode % 3) + 3) % 3;
+        int m = ((mode % 3) + 3) % 3;
+        if (m != viewMode) {
+            // 切换视角时清除双指平移，保证跟随/机头朝上重新以设备为中心
+            panX = 0f;
+            panY = 0f;
+        }
+        viewMode = m;
         invalidate();
     }
 
