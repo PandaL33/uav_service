@@ -2238,6 +2238,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         quickEgoBusy = false;
         quickEgoBtn.setOnClickListener(v -> toggleQuickEgoPlanner());
         refreshQuickEgoStatus();
+        map.setViewMode(2); // 现场建任务点云默认机头朝上（跟随设备）
+        map.setShowTf(true);
         map.setPickMode(true);
         map.setPadMarker(true);
         map.setOnPointPickListener((x, y) -> {

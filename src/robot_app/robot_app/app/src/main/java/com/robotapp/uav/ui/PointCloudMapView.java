@@ -428,7 +428,8 @@ public class PointCloudMapView extends View {
     private void updateCamera() {
         float effYaw = yawDeg;
         if (viewMode == 2 && deviceMarkVisible && cloud != null && pointCount > 0) {
-            effYaw += deviceHeading; // 机头朝上：绕 Z 轴随航向旋转
+            // 机头朝上：deviceHeading 为 ENU 偏航角（0°=+X 东），换算成使机头指向屏幕上方
+            effYaw = yawDeg + 90f - deviceHeading;
         }
         double y = Math.toRadians(effYaw);
         double e = Math.toRadians(elevDeg);
@@ -653,15 +654,9 @@ public class PointCloudMapView extends View {
         invalidate();
     }
 
-    /** 航向角（罗盘，0°=北）在屏幕上的旋转角：使向上三角指向航向方向。 */
+    /** 航向角（ENU 度，0°=+X 东）在屏幕上的旋转角：使向上三角指向航向方向。 */
     private float screenHeadingRotation(float wx, float wy, float wz, float headingDeg) {
-        float sx = projX(wx, wy);
-        float sy = projY(wx, wy, wz);
-        double h = Math.toRadians(headingDeg);
-        float ex = projX(wx + (float) Math.sin(h), wy + (float) Math.cos(h));
-        float ey = projY(wx + (float) Math.sin(h), wy + (float) Math.cos(h), wz);
-        float deg = (float) Math.toDegrees(Math.atan2(ey - sy, ex - sx));
-        return deg + 90f;
+        return waypointScreenRotation(wx, wy, wz, headingDeg);
     }
 
     /** 航点航向（ENU 米系弧度角，0°=+X 东）投影到屏幕的旋转角：使向上三角指向航向方向。 */
@@ -813,7 +808,8 @@ public class PointCloudMapView extends View {
         float sy = projY(wx, wy, 0f);
         float len = 48f;
         double h = Math.toRadians(deviceHeading);
-        float fxw = (float) Math.sin(h), fyw = (float) Math.cos(h);
+        // deviceHeading 为 ENU 偏航角（0°=+X 东，逆时针）
+        float fxw = (float) Math.cos(h), fyw = (float) Math.sin(h);
         float lxw = -fyw, lyw = fxw;
         float dx = projX(wx + fxw, wy + fyw) - sx;
         float dy = projY(wx + fxw, wy + fyw, 0f) - sy;
