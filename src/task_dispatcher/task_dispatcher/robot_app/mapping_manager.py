@@ -22,7 +22,8 @@ from std_srvs.srv import Trigger
 
 from .config import (BUILD_MAP_ARCHIVE_DIR, BUILD_MAP_FRAGMENT_DIR,
                      BUILD_MAP_START_DELAY, MAP_PCD_COMPRESS_PATH,
-                     MAP_SAVE_TIMEOUT, PCD_FILE_PATH, UNIT_BUILD_MAP)
+                     MAP_PCD_RAW_PATH, MAP_SAVE_TIMEOUT, PCD_FILE_PATH,
+                     UNIT_BUILD_MAP)
 from .offline_build_map import get_store
 from .task_event import TaskEvent
 
@@ -124,9 +125,22 @@ class MappingManager:
                     last_log = time.time()
                 time.sleep(1.0)
 
-            def stop_collect_service():
+            def stop_collect_service(wait=False):
                 logger.info('停止build_map_drone.service服务...')
-                subprocess.Popen(['sudo', 'systemctl', 'stop', UNIT_BUILD_MAP])
+                if wait:
+                    # systemd stop 会同步等待 ExecStop 里的 /map_save 与收尾脚本完成；
+                    # 必须等它结束再读 test.pcd，否则会与 ExecStop 的再次写盘竞争读到空文件
+                    try:
+                        subprocess.run(['sudo', 'systemctl', 'stop', UNIT_BUILD_MAP],
+                                       timeout=90)
+                    except Exception as e:
+                        logger.warning(f'停止build_map_drone.service异常: {e}')
+                        try:
+                            subprocess.Popen(['sudo', 'systemctl', 'stop', UNIT_BUILD_MAP])
+                        except Exception:
+                            pass
+                else:
+                    subprocess.Popen(['sudo', 'systemctl', 'stop', UNIT_BUILD_MAP])
                 logger.info('停止build_map_drone.service服务操作完成')
 
             # 急停/服务退出等非用户终止：直接中止，不保存
@@ -137,7 +151,7 @@ class MappingManager:
             # 未填写地图名称：当做测试，不落盘、不归档、不发布到地图管理
             if not self.map_name:
                 logger.info(f'建图任务 {task_id} 未填写地图名称，按测试处理（不保存）')
-                stop_collect_service()
+                stop_collect_service(wait=True)
                 self.events.publish(task_id, TaskEvent.COMPLETED, progress=100,
                                     message='建图测试完成（未填写地图名称，不保存地图）',
                                     pointCount=0)
@@ -146,13 +160,15 @@ class MappingManager:
             # 3. 调 /map_save 保存点云（停止采集服务前先落盘）
             saved = self._call_map_save()
 
-            # 4. 停止采集服务
-            stop_collect_service()
+            # 4. 同步停止采集服务（ExecStop 会再次 /map_save 并等待写盘完成）
+            stop_collect_service(wait=True)
 
             if not saved:
                 self.events.publish(task_id, TaskEvent.ABORTED,
                                     message='点云保存失败（/map_save 不可用或超时）')
                 return
+            if not self._wait_pcd_ready(MAP_PCD_RAW_PATH):
+                logger.warning(f'点云文件未检测到稳定落盘: {MAP_PCD_RAW_PATH}')
 
             # 6. 点云处理：降采样 → 裁剪 → 压缩点云落盘并复制为默认点云
             if self.map_manager is None:
@@ -320,6 +336,27 @@ class MappingManager:
             pass
         self.events.publish(task_id, TaskEvent.CANCELED, message=message)
         logger.warning(message)
+
+    def _wait_pcd_ready(self, path: str, timeout: float = 30.0) -> bool:
+        """等待 /map_save 落盘文件写完：大小连续两次采样不变且大于最小有效大小。"""
+        deadline = time.time() + timeout
+        last_size = -1
+        stable_checks = 0
+        while time.time() < deadline:
+            try:
+                size = os.path.getsize(path) if os.path.isfile(path) else -1
+            except OSError:
+                size = -1
+            if size > 64 and size == last_size:
+                stable_checks += 1
+                if stable_checks >= 2:
+                    logger.info(f'点云文件已稳定落盘: {path}（{size} 字节）')
+                    return True
+            else:
+                stable_checks = 0
+                last_size = size
+            time.sleep(0.5)
+        return False
 
     def _call_map_save(self) -> bool:
         """调用 /map_save（任务线程中轮询 future，主线程 executor 处理响应）。"""
