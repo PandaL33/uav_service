@@ -27,6 +27,8 @@ public class Telemetry {
     /** 点云/SLAM 帧原始米制坐标（来自 /pcl_pose，NaN=未收到） */
     public float posX = Float.NaN;
     public float posY = Float.NaN;
+    /** 实时位置来源：0=无 1=/pcl_pose 2=/lio/odom 3=仅 PX4 本地 */
+    public int posSource;
 
     public void copyFrom(Telemetry o) {
         if (o == null) return;
@@ -48,6 +50,7 @@ public class Telemetry {
         mapY = o.mapY;
         posX = o.posX;
         posY = o.posY;
+        posSource = o.posSource;
     }
 
     public boolean isCharging() {

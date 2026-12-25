@@ -942,6 +942,7 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         boolean hasPointPos = hasPcl || hasLio;
         telemetry.posX = hasPointPos ? posX : Float.NaN;
         telemetry.posY = hasPointPos ? posY : Float.NaN;
+        telemetry.posSource = hasPcl ? 1 : (hasLio ? 2 : 3);
         telemetry.altitude = !Float.isNaN(pclZ) ? pclZ
                 : (hasLio && !Float.isNaN(lioZ) ? lioZ : -localZ);
         telemetry.distance = (float) Math.hypot(posX, posY);

@@ -294,6 +294,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private SeekBar quickSeekW;
     /** X/Y/Z 步进面板（仅选中航点时显示） */
     private View quickCoordPanel;
+    /** 现场建任务：记录当前位置按钮与定位状态 */
+    private TextView quickRecordBtn;
+    private TextView quickLocStatus;
     /** 选中航点坐标步进幅度（米） */
     private static final float COORD_STEP_M = 0.1f;
     /** 最近一次收到的 /robot_app/pcd_map 完整点云（与点云页共用数据源） */
@@ -2208,6 +2211,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         // 左侧与点云页共用同一份 /robot_app/pcd_map 点云数据；地图未加载完成时
         // 显示等待文案，分块进度与收齐由 onPcdMapProgress / onPcdMapLoaded 转发到本地图
         quickTaskMap = map;
+        quickRecordBtn = content.findViewById(R.id.btn_qt_record);
+        quickLocStatus = content.findViewById(R.id.tv_qt_loc);
+        quickRecordBtn.setOnClickListener(v -> recordQuickCurrentPosition(etHeight));
         map.setPickMode(true);
         map.setPadMarker(true);
         map.setOnPointPickListener((x, y) -> {
@@ -2217,6 +2223,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             syncPickedToMap();
             refreshQuickSelection();
         });
+        applyQuickTaskTelemetry(latestTelemetry);
         if (lastPcdCloud != null) {
             map.setCloud(lastPcdCloud, lastPcdCount);
             if (cloudMap != null && cloudMap.hasCloud()) {
@@ -2387,6 +2394,65 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         quickTvW = null;
         quickSeekW = null;
         quickCoordPanel = null;
+        quickRecordBtn = null;
+        quickLocStatus = null;
+    }
+
+    /** 现场建任务：用 /pcl_pose（或 /lio/odom）刷新左侧地图飞机标记与定位状态 */
+    private void applyQuickTaskTelemetry(Telemetry t) {
+        if (quickTaskMap == null) return;
+        boolean hasPcl = t != null && t.posSource == 1
+                && !Float.isNaN(t.posX) && !Float.isNaN(t.posY);
+        boolean hasLio = t != null && t.posSource == 2
+                && !Float.isNaN(t.posX) && !Float.isNaN(t.posY);
+        boolean valid = hasPcl || hasLio;
+        if (valid) {
+            quickTaskMap.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
+        } else {
+            quickTaskMap.setDevicePositionMeters(Float.NaN, Float.NaN, 0f, "Uav");
+        }
+        if (quickLocStatus != null) {
+            if (hasPcl) {
+                quickLocStatus.setText(String.format(Locale.US,
+                        "定位: /pcl_pose · X %.2fm · Y %.2fm", t.posX, t.posY));
+            } else if (hasLio) {
+                quickLocStatus.setText(String.format(Locale.US,
+                        "定位: /lio/odom · X %.2fm · Y %.2fm", t.posX, t.posY));
+            } else {
+                quickLocStatus.setText("定位未就绪：请启动 ego_planner 并接收 /pcl_pose");
+            }
+        }
+        if (quickRecordBtn != null) {
+            quickRecordBtn.setEnabled(valid);
+            quickRecordBtn.setAlpha(valid ? 1f : 0.45f);
+        }
+    }
+
+    /** 现场建任务：记录飞机当前实时位置为航点（位置同建图打点，航向取实时 heading） */
+    private void recordQuickCurrentPosition(EditText etHeight) {
+        Telemetry t = latestTelemetry;
+        boolean valid = t != null && t.timestampMs > 0
+                && (t.posSource == 1 || t.posSource == 2)
+                && !Float.isNaN(t.posX) && !Float.isNaN(t.posY);
+        if (!valid) {
+            toast("需要启动 ego_planner 并接收 /pcl_pose 后再记录当前位置");
+            return;
+        }
+        float nx = metersToNorm(t.posX);
+        float ny = metersToNorm(t.posY);
+        if (nx < 0f || nx > 1f || ny < 0f || ny > 1f) {
+            toast("无人机当前位置超出地图范围");
+            return;
+        }
+        float h = quickHeight(etHeight);
+        float w = normalizeDeg(t.heading);
+        quickPicked.add(new TaskItem.Point(String.format(Locale.US, "P-%02d",
+                quickPicked.size() + 1), false, nx, ny, h, w));
+        quickSelected = quickPicked.size() - 1;
+        syncPickedToMap();
+        refreshQuickSelection();
+        toast(String.format(Locale.US, "已记录当前位置 %s（X %.1fm · Y %.1fm · Z %.1fm · W %.0f°）",
+                quickPicked.get(quickSelected).name, t.posX, t.posY, h, w));
     }
     /** 现场建任务落盘：任务列表同步机载（TASKS:SAVE）+ 任务 JSON 按点云 MD5 存为 <TASKS_DATA_DIR>/<md5>/task.json（TASK:SAVE） */
     private void saveQuickTaskToService(TaskItem task) {
@@ -4551,6 +4617,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             execMap.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
             cloudMap.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
             if (miniCloudMap != null) miniCloudMap.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
+            if (quickTaskMap != null) applyQuickTaskTelemetry(t);
             if (consoleLiveCloud != null) {
                 consoleLiveCloud.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
             }
