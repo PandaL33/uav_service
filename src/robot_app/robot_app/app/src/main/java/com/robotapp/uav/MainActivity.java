@@ -3504,7 +3504,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         btnMapMark.setOnClickListener(v -> addCurrentUavWaypoint());
         btnMapWpManage.setOnClickListener(v -> setMapWpPanelExpanded(!mapWpPanelExpanded));
-        pageMaps.findViewById(R.id.btn_mapwp_undo).setOnClickListener(v -> {
+        mapWpPanel.findViewById(R.id.btn_mapwp_undo).setOnClickListener(v -> {
             if (mapMarkPicked.isEmpty()) {
                 toast("暂无可撤销的航点");
                 return;
@@ -3515,16 +3515,16 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             refreshMapMarkInfo();
             toast("已撤销上一个航点，剩余 " + mapMarkPicked.size() + " 个");
         });
-        pageMaps.findViewById(R.id.btn_mapwp_clear).setOnClickListener(v -> {
+        mapWpPanel.findViewById(R.id.btn_mapwp_clear).setOnClickListener(v -> {
             mapMarkPicked.clear();
             mapMarkTaskGenerated = false;
             syncMapWpWaypoints();
             refreshMapMarkInfo();
             toast("已清空建图标记航点");
         });
-        pageMaps.findViewById(R.id.btn_mapwp_export).setOnClickListener(
+        mapWpPanel.findViewById(R.id.btn_mapwp_export).setOnClickListener(
                 v -> exportWaypointsJson(mapMarkPicked, "waypoints"));
-        pageMaps.findViewById(R.id.btn_mapwp_gen).setOnClickListener(
+        mapWpPanel.findViewById(R.id.btn_mapwp_gen).setOnClickListener(
                 v -> generateTaskFromMapMarks(true));
     }
 
