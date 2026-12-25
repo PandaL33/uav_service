@@ -2467,6 +2467,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                     }
                     quickEgoRunning = target;
                     applyQuickEgoUi(target, target ? "运行中" : "已停止");
+                    if (!target) clearEgoRouteOnViews();
                     toast(target ? "ego_planner 已启动，等待 /pcl_pose" : "ego_planner 已停止");
                 }));
     }
@@ -4745,7 +4746,31 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             ys[i] = trailYs.get(i);
         }
         cloudMap.setFlightTrail(xs, ys);
-        // 任务详情地图不叠加实际飞行轨迹（黄色线），仅主点云地图保留
+        if (consoleLiveCloud != null) consoleLiveCloud.setFlightTrail(xs, ys);
+        if (miniLiveCloud != null) miniLiveCloud.setFlightTrail(xs, ys);
+        // 任务详情地图不叠加实际飞行轨迹（黄色线）
+    }
+
+    /** 清空实际飞行轨迹与规划轨迹（退出 ego_planner / 建图开始或结束时调用） */
+    private void clearEgoRouteOnViews() {
+        trailXs.clear();
+        trailYs.clear();
+        lastTrailX = Float.NaN;
+        lastTrailY = Float.NaN;
+        if (cloudMap != null) {
+            cloudMap.setFlightTrail(null, null);
+            cloudMap.setPlanPath(null, null);
+        }
+        if (execMap != null) {
+            execMap.setFlightTrail(null, null);
+            execMap.setPlanPath(null, null);
+        }
+        if (consoleLiveCloud != null) {
+            consoleLiveCloud.setFlightTrail(null, null);
+        }
+        if (miniLiveCloud != null) {
+            miniLiveCloud.setFlightTrail(null, null);
+        }
     }
 
     /** /robot_app/plan_path 规划轨迹采样点：叠加到点云地图/执行详情地图 */
@@ -4761,8 +4786,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     @Override
     public void onServiceState(String unit, boolean running) {
         runOnUiThread(() -> {
-            serviceRunning.put(unit, running);
+            Boolean prev = serviceRunning.put(unit, running);
             refreshServiceButtons();
+            boolean was = prev != null && prev;
+            // 退出 ego_planner 或建图服务开始/停止时清空黄色飞行轨迹与规划轨迹
+            if ("build_map_drone".equals(unit) && was != running) {
+                clearEgoRouteOnViews();
+            } else if ("ego_planner".equals(unit) && was && !running) {
+                clearEgoRouteOnViews();
+            }
         });
     }
 
@@ -5187,24 +5219,21 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             task.paused = false;
             // 任务结束时机载已归档点云到 <md5>/pcd，强制刷新采集数据
             loadCloudsFromDevice(true);
-            cloudMap.setPlanPath(null, null);
-            if (execMap != null) execMap.setPlanPath(null, null);
+            clearEgoRouteOnViews();
             syncWaypointsToCloud();
             leaveAutoAfterTask();
         } else if ("CANCELED".equals(e)) {
             // 用户主动停止（App/平台）不是故障，回落到可再次执行的待执行状态
             task.status = "待执行";
             task.paused = false;
-            cloudMap.setPlanPath(null, null);
-            if (execMap != null) execMap.setPlanPath(null, null);
+            clearEgoRouteOnViews();
             syncWaypointsToCloud();
             leaveAutoAfterTask();
         } else if ("ABORTED".equals(e)
                 || "REJECTED".equals(e) || "GOAL_UNREACHABLE".equals(e)) {
             task.status = "异常";
             task.paused = false;
-            cloudMap.setPlanPath(null, null);
-            if (execMap != null) execMap.setPlanPath(null, null);
+            clearEgoRouteOnViews();
             syncWaypointsToCloud();
             leaveAutoAfterTask();
         } else if ("STARTED".equals(e) || "ACCEPTED".equals(e)

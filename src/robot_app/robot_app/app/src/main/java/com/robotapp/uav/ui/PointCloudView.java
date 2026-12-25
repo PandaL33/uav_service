@@ -106,6 +106,11 @@ public class PointCloudView extends View {
     private final Paint tfPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tfText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint devPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** 实际飞行轨迹（黄色线，世界坐标 ENU 米） */
+    private float[] trailX, trailY;
+    private int trailN;
+    private final Paint trailPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.Path trailPath = new android.graphics.Path();
 
     public PointCloudView(Context context) {
         super(context);
@@ -131,6 +136,11 @@ public class PointCloudView extends View {
         wpRoutePaint.setStrokeCap(Paint.Cap.ROUND);
         wpRoutePaint.setStrokeJoin(Paint.Join.ROUND);
         wpRoutePaint.setColor(0xFF22C55E);
+        trailPaint.setStyle(Paint.Style.STROKE);
+        trailPaint.setStrokeWidth(dp(4f));
+        trailPaint.setColor(0xFFFFD166);
+        trailPaint.setStrokeJoin(Paint.Join.ROUND);
+        trailPaint.setStrokeCap(Paint.Cap.ROUND);
         wpPaint.setStyle(Paint.Style.FILL);
         wpText.setColor(0xFFFFE58F);
         wpText.setTextSize(dp(12f));
@@ -559,6 +569,36 @@ public class PointCloudView extends View {
         return new float[]{x0, y0};
     }
 
+    /** 实际飞行轨迹（黄色线，世界坐标 ENU 米），与点云/航点共用同一投影。 */
+    public void setFlightTrail(float[] xs, float[] ys) {
+        trailX = xs;
+        trailY = ys;
+        trailN = xs != null && ys != null ? Math.min(xs.length, ys.length) : 0;
+        invalidate();
+    }
+
+    private void drawFlightTrail(Canvas canvas) {
+        if (trailN < 2 || cloudXyz == null || cloudN <= 0) return;
+        float[] scratch = new float[2];
+        float prevX = Float.NaN, prevY = Float.NaN;
+        trailPath.reset();
+        boolean hasSegment = false;
+        for (int i = 0; i < trailN; i++) {
+            if (!worldToScreen(trailX[i], trailY[i], 0f, scratch)) {
+                prevX = prevY = Float.NaN;
+                continue;
+            }
+            if (!Float.isNaN(prevX)) {
+                trailPath.moveTo(prevX, prevY);
+                trailPath.lineTo(scratch[0], scratch[1]);
+                hasSegment = true;
+            }
+            prevX = scratch[0];
+            prevY = scratch[1];
+        }
+        if (hasSegment) canvas.drawPath(trailPath, trailPaint);
+    }
+
     /** 绘制已标记航点：地面落点处红色三角（指向航向）+ 粗绿航线连接，与点云共用同一投影。 */
     private void drawWaypoints(Canvas canvas) {
         if (wpCount <= 0 || cloudXyz == null || cloudN <= 0) return;
@@ -677,6 +717,7 @@ public class PointCloudView extends View {
             canvas.drawCircle(sx, sy, dotR, dotPaint);
         }
         // 原点标注：(0,0,0) 固定投影，旋转/缩放不动
+        drawFlightTrail(canvas);
         drawWaypoints(canvas);
         drawTfAndDevice(canvas);
         float[] o = new float[2];
