@@ -292,6 +292,9 @@ class MappingManager:
             frag_dir = BUILD_MAP_FRAGMENT_DIR
             if os.path.isdir(frag_dir):
                 dst_frag = os.path.join(dest, 'PCD')
+                # 重新建图时先清空旧分片目录，避免混入上一轮分片
+                if os.path.isdir(dst_frag):
+                    shutil.rmtree(dst_frag, ignore_errors=True)
                 os.makedirs(dst_frag, exist_ok=True)
                 for name in sorted(os.listdir(frag_dir)):
                     src = os.path.join(frag_dir, name)

@@ -236,8 +236,24 @@ class OfflineBuildMapStore:
     # ------------------------------------------------------------ 执行完成登记
     def mark_executing(self, task_id):
         if self.is_platform_task(task_id):
+            # 重新建图：清掉上一轮上传产物和栅格图信息，确保完成后重新生成并覆盖平台同任务号地图
+            task_dir = self._task_dir(task_id)
+            for name in ('map.png', 'compress.pcd'):
+                try:
+                    p = os.path.join(task_dir, name)
+                    if os.path.isfile(p):
+                        os.remove(p)
+                except OSError as e:
+                    logger.warning(f'清理旧建图产物失败 {name}: {e}')
+            try:
+                shutil.rmtree(os.path.join(task_dir, 'PCD'), ignore_errors=True)
+            except Exception:
+                pass
             self.update_task(task_id, status='executing', started_at=time.time(),
-                             upload_status='pending_upload', upload_error='')
+                             upload_status='pending_upload', upload_error='',
+                             completed_at=None, uploaded_at=None,
+                             file_id='', pcd_file_id='', map_meta=None,
+                             compress_path='')
 
     def request_upload(self, task_id):
         """手动触发某个已完成平台建图任务的上传检查（联网后由后台上传线程执行）。"""

@@ -4283,10 +4283,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 String st = o.optString("status", "");
                 String up = o.optString("upload_status", "");
                 String state;
-                if ("uploaded".equals(st)) state = "已上传平台";
+                if ("uploaded".equals(st)) state = "已上传平台（点击可重新建图）";
                 else if ("executing".equals(st)) state = "执行中";
-                else if ("completed".equals(st) && "uploaded".equals(up)) state = "已上传平台";
-                else if ("completed".equals(st)) state = "待上传（点击触发上传）";
+                else if ("completed".equals(st) && "uploaded".equals(up)) state = "已上传平台（点击可重新建图）";
+                else if ("completed".equals(st)) state = "待上传（点击可上传/重新建图）";
                 else if ("aborted".equals(st)) state = "异常中止（点击重新执行）";
                 else state = "待执行（点击开始离线建图）";
                 String err = o.optString("upload_error", "");
@@ -4314,40 +4314,66 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         String st = o.optString("status", "");
         String up = o.optString("upload_status", "");
         if (tid.isEmpty()) return;
-        if ("completed".equals(st) && !"uploaded".equals(up)) {
-            ros2.callRobotCommand("BUILD:STORE:UPLOAD:" + tid,
-                    (ok, msg) -> runOnUiThread(() -> toast(ok ? msg : "触发上传失败：" + msg)));
-            return;
-        }
-        if ("uploaded".equals(st) || ("completed".equals(st) && "uploaded".equals(up))) {
-            toast("该任务已上传平台：" + name);
-            return;
-        }
         if ("executing".equals(st)) {
             toast("该任务正在执行中：" + name);
             return;
         }
-        // 待执行 / 异常中止：确认后启动机载建图，由 App 任务事件与地图页状态同步
+        boolean uploaded = "uploaded".equals(st)
+                || ("completed".equals(st) && "uploaded".equals(up));
+        if (uploaded) {
+            // 已上传任务：支持重新建图，完成后按同一任务号上传并覆盖平台原地图
+            new AlertDialog.Builder(this)
+                    .setTitle("重新离线建图")
+                    .setMessage("地图：" + name + "\n任务号：" + tid
+                            + "\n\n该任务已上传平台。重新建图将覆盖本地旧点云，完成后使用同一任务号上传，"
+                            + "平台会覆盖原地图。")
+                    .setPositiveButton("重新建图", (d, w) -> confirmStartOfflineBuild(tid, name, true))
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        if ("completed".equals(st)) {
+            // 已完成待上传：可选择立即上传或重新建图
+            new AlertDialog.Builder(this)
+                    .setTitle(name)
+                    .setMessage("任务号：" + tid + "\n该任务已完成，等待上传平台。")
+                    .setPositiveButton("立即上传", (d, w) -> ros2.callRobotCommand(
+                            "BUILD:STORE:UPLOAD:" + tid,
+                            (ok, msg) -> runOnUiThread(() -> toast(ok ? msg : "触发上传失败：" + msg))))
+                    .setNeutralButton("重新建图", (d, w) -> confirmStartOfflineBuild(tid, name, false))
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        // 待执行 / 异常中止
+        confirmStartOfflineBuild(tid, name, false);
+    }
+
+    private void confirmStartOfflineBuild(String tid, String name, boolean remap) {
         new AlertDialog.Builder(this)
-                .setTitle("开始离线建图")
+                .setTitle(remap ? "确认重新建图" : "开始离线建图")
                 .setMessage("地图：" + name + "\n任务号：" + tid
-                        + "\n\n将启动机载建图服务，可手持或飞行采集；完成后在任务详情点击终止保存，"
-                        + "联网后自动上传平台。")
-                .setPositiveButton("开始建图", (d, w) -> ros2.callRobotCommand("MAP:EXEC:" + tid,
-                        (ok, msg) -> runOnUiThread(() -> {
-                            if (!ok) {
-                                toast("建图启动失败：" + msg);
-                                return;
-                            }
-                            setMapBuildActive(true);
-                            if (tvMapStatus != null) {
-                                tvMapStatus.setText("离线建图任务执行中：" + name + "（完成后点击停止建图）");
-                            }
-                            toast("离线建图任务已开始：" + name);
-                            loadTasksFromDevice(true);
-                        })))
+                        + (remap ? "\n\n将清除本地旧建图产物并重新采集，完成后按同一任务号上传，平台会覆盖原地图。"
+                        : "\n\n将启动机载建图服务，可手持或飞行采集；完成后在任务详情点击终止保存，"
+                        + "联网后自动上传平台。"))
+                .setPositiveButton(remap ? "重新建图" : "开始建图", (d, w) -> startOfflineBuildTask(tid, name))
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    private void startOfflineBuildTask(String tid, String name) {
+        ros2.callRobotCommand("MAP:EXEC:" + tid, (ok, msg) -> runOnUiThread(() -> {
+            if (!ok) {
+                toast("建图启动失败：" + msg);
+                return;
+            }
+            setMapBuildActive(true);
+            if (tvMapStatus != null) {
+                tvMapStatus.setText("离线建图任务执行中：" + name + "（完成后点击停止建图）");
+            }
+            toast("离线建图任务已开始：" + name);
+            loadTasksFromDevice(true);
+        }));
     }
 
     /** 更新建图按钮状态：未建图为「开始建图」，建图中为「停止建图」 */
