@@ -124,9 +124,10 @@ class RobotAppServiceNode(Node):
         self.cruise.set_instant(self.instant)
         self.pcd = PcdPublisher(self)
         self.map_manager = MapManager()
-        self.mapping = MappingManager(self, self.telemetry, self.events, self.pcd,
-                                      self.map_manager)
         self.grid_pcd = GridPcdCache(self)
+        self.mapping = MappingManager(self, self.telemetry, self.events, self.pcd,
+                                      self.map_manager,
+                                      on_finished=self.grid_pcd.clear)
 
         # 启动后若机载已有历史点云地图则发布一次（TRANSIENT_LOCAL 保证 App 晚连接也能收全）
         threading.Thread(target=self._startup_publish_pcd, daemon=True).start()

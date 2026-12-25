@@ -33,12 +33,13 @@ class MappingManager:
     """建图任务（单任务运行，手动起飞/手动降落）。"""
 
     def __init__(self, node, telemetry, task_event_publisher, pcd_publisher,
-                 map_manager=None):
+                 map_manager=None, on_finished=None):
         self.node = node
         self.telemetry = telemetry
         self.events = task_event_publisher
         self.pcd_publisher = pcd_publisher
         self.map_manager = map_manager
+        self.on_finished = on_finished
         self.map_name = None
 
         # 点云保存服务客户端（只创建一次，避免 WaitSet 溢出，与 uav_service 一致）
@@ -241,6 +242,12 @@ class MappingManager:
             with self._lock:
                 self.is_executing = False
                 self.current_task_id = None
+            # 每次建图结束（完成/中止/异常）都清空累计实时点云，避免下一轮混入上一轮数据
+            if self.on_finished is not None:
+                try:
+                    self.on_finished()
+                except Exception as e:
+                    logger.warning(f'建图结束清空实时点云缓存失败: {e}')
 
     # ------------------------------------------------------------ 工具
     def _archive_build_map(self, task_id: str):

@@ -338,6 +338,21 @@
                 android:background="@drawable/bg_osd"
                 android:padding="10dp" />
 
+            <!-- 记录当前位置：保持大按钮（3 倍高度），固定在右上角 -->
+            <TextView
+                android:id="@+id/btn_map_mark"
+                android:layout_width="wrap_content"
+                android:layout_height="135dp"
+                android:layout_gravity="top|end"
+                android:layout_margin="21dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="21dp"
+                android:paddingEnd="21dp"
+                android:text="记录当前位置"
+                android:textColor="#475467"
+                android:textSize="18sp" />
+
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -374,22 +389,9 @@
                         android:orientation="horizontal">
 
                         <TextView
-                            android:id="@+id/btn_mapwp_record"
-                            android:layout_width="wrap_content"
-                            android:layout_height="45dp"
-                            android:background="@drawable/bg_btn_white"
-                            android:gravity="center"
-                            android:paddingStart="18dp"
-                            android:paddingEnd="18dp"
-                            android:text="记录当前位置"
-                            android:textColor="#475467"
-                            android:textSize="17sp" />
-
-                        <TextView
                             android:id="@+id/btn_mapwp_undo"
                             android:layout_width="wrap_content"
                             android:layout_height="45dp"
-                            android:layout_marginStart="9dp"
                             android:background="@drawable/bg_btn_white"
                             android:gravity="center"
                             android:paddingStart="18dp"

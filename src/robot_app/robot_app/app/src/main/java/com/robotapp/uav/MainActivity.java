@@ -3404,7 +3404,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 v -> ros2.requestGridPcd());
 
         // 建图标记航点：直接叠加在实时点云页，点击点云取点；右下角航点管理仅展开按钮面板
-        btnMapMark = pageMaps.findViewById(R.id.btn_mapwp_record);
+        btnMapMark = pageMaps.findViewById(R.id.btn_map_mark);
         mapWpInfo = pageMaps.findViewById(R.id.tv_mapwp_info);
         mapWpPanel = pageMaps.findViewById(R.id.map_wp_panel);
         btnMapWpManage = pageMaps.findViewById(R.id.btn_map_wp_manage);
@@ -4093,6 +4093,18 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
     }
 
+    /** 清空实时点云相关视图缓存（每次建图结束/新开始都从空白开始，不保留上一轮点云） */
+    private void clearRealtimePointClouds() {
+        if (mapLiveCloud != null) mapLiveCloud.setCloud(null, 0);
+        if (execCloud != null) execCloud.setCloud(null, 0);
+        if (consoleLiveCloud != null) consoleLiveCloud.setCloud(null, 0);
+        if (mapLiveInfo != null && mapLiveOverlay != null
+                && mapLiveOverlay.getVisibility() == View.VISIBLE) {
+            mapLiveInfo.setText("暂无数据");
+        }
+        refreshAllZPanels();
+    }
+
     /** 建图任务事件（taskId 前缀 map_）→ 更新状态栏文字；建图完成后刷新地图列表。 */
     private void syncMapBuildStatus(String event, String message) {
         if (tvMapStatus == null) return;
@@ -4100,6 +4112,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             case "STARTED":
                 setMapBuildActive(true);
                 tvMapStatus.setText("建图任务已开始，等待起飞…");
+                clearRealtimePointClouds();
                 // 新一轮建图开始：清空上一轮遗留标记，避免与上次任务混淆
                 if (!mapMarkPicked.isEmpty()) {
                     mapMarkPicked.clear();
@@ -4121,6 +4134,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 if (!mapMarkPicked.isEmpty()) {
                     generateTaskFromMapMarks(false);
                 }
+                clearRealtimePointClouds();
                 break;
             case "ABORTED":
             case "CANCELED":
@@ -4128,6 +4142,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 setMapBuildActive(false);
                 tvMapStatus.setText("建图任务结束："
                         + (message == null || message.isEmpty() ? event : message));
+                clearRealtimePointClouds();
                 break;
             default:
                 break;
