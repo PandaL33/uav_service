@@ -15,6 +15,7 @@ resume_build_map.py 的 build_png_and_pcd / upload_file / publish_build_map
 流程上传地图并上报 BuildMap 200。
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -215,6 +216,42 @@ class OfflineBuildMapStore:
             shutil.rmtree(target, ignore_errors=True)
         logger.info(f'已清理建图存储 {target}，释放 {freed} 字节')
         return freed
+
+    def delete_archives_for_map(self, md5v):
+        """删除与指定地图关联的建图产物目录（compress.pcd 内容 MD5 与地图一致）。
+
+        返回 (删除目录数, 释放字节数)。
+        """
+        target = str(md5v or '').strip().lower()
+        if not target or not os.path.isdir(self.root):
+            return 0, 0
+        count = 0
+        freed = 0
+        for name in list(os.listdir(self.root)):
+            d = os.path.join(self.root, name)
+            if not os.path.isdir(d):
+                continue
+            pcd = os.path.join(d, 'compress.pcd')
+            if not os.path.isfile(pcd) or self._file_md5(pcd) != target:
+                continue
+            size = self._dir_size(d)
+            freed += size
+            with self._lock:
+                shutil.rmtree(d, ignore_errors=True)
+            count += 1
+            logger.info(f'地图删除联动清理建图产物 {d}，释放 {size} 字节')
+        return count, freed
+
+    @staticmethod
+    def _file_md5(path):
+        try:
+            h = hashlib.md5()
+            with open(path, 'rb') as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b''):
+                    h.update(chunk)
+            return h.hexdigest()
+        except OSError:
+            return ''
 
     def clean_all(self):
         """手动清理全部已存建图点云数据，返回 (删除任务数, 释放字节数)。"""

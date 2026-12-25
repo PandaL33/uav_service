@@ -933,6 +933,16 @@ class RobotAppServiceNode(Node):
                     switch_note = '，已清空默认点云'
                 except Exception as e:
                     self.get_logger().warning(f'删除当前地图后清理默认点云失败: {e}')
+        # 一并清理 /robot_app_data/buildmap/ 下与该地图关联的建图产物目录
+        try:
+            from .offline_build_map import get_store
+            n_del, freed = get_store().delete_archives_for_map(md5v)
+            if n_del:
+                switch_note += f'，已清理建图产物 {n_del} 项'
+                self.get_logger().info(
+                    f'地图删除联动清理 buildmap 目录 {n_del} 个，释放 {freed} 字节')
+        except Exception as e:
+            self.get_logger().warning(f'地图删除联动清理 buildmap 失败: {e}')
         self.get_logger().info(f'地图已删除: {record.get("name", md5v)}（{md5v}）{switch_note}')
         # 立即清理关联该地图的任务并通知 App 刷新任务列表，避免残留任务加载错地图
         if self.platform_bridge is not None:
