@@ -188,6 +188,8 @@ class RobotAppServiceNode(Node):
                     response.message = '已转发 /uav_command: ' + payload
             elif kind == 'POWER':
                 response.success, response.message = self._handle_power(parts)
+            elif kind == 'SERVICE':
+                response.success, response.message = self._handle_service(parts)
             elif kind == 'MODE':
                 response.success, response.message = self._handle_mode(parts)
             elif kind == 'TASKS':
