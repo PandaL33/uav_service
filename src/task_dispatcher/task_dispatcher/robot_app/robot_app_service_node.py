@@ -741,15 +741,20 @@ class RobotAppServiceNode(Node):
         return True, f'已保存 {path}'
 
     def _handle_build_store(self, parts):
-        """BUILD:STORE:<LIST|DEL:<task_id>|CLEAN>：查看/手动清理已存建图点云数据（释放磁盘）。"""
+        """BUILD:STORE:<LIST|UPLOAD:<task_id>|DEL:<task_id>|CLEAN>：查看离线建图任务/触发上传/清理。"""
         from .offline_build_map import get_store
         store = get_store()
         if len(parts) < 3 or parts[1].upper() != 'STORE':
-            return False, '格式应为 BUILD:STORE:LIST / BUILD:STORE:DEL:<task_id> / BUILD:STORE:CLEAN'
+            return False, '格式应为 BUILD:STORE:LIST / BUILD:STORE:UPLOAD:<task_id> / BUILD:STORE:DEL:<task_id> / BUILD:STORE:CLEAN'
         action = parts[2].upper()
         if action == 'LIST':
             entries = store.list_entries()
             return True, json.dumps(entries, ensure_ascii=False)
+        if action == 'UPLOAD':
+            task_id = ':'.join(parts[3:]).strip() if len(parts) > 3 else ''
+            if not task_id:
+                return False, '格式应为 BUILD:STORE:UPLOAD:<建图任务号>'
+            return store.request_upload(task_id)
         if action == 'DEL':
             task_id = ':'.join(parts[3:]).strip() if len(parts) > 3 else ''
             if not task_id:

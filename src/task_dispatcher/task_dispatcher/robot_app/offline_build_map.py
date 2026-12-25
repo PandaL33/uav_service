@@ -239,6 +239,20 @@ class OfflineBuildMapStore:
             self.update_task(task_id, status='executing', started_at=time.time(),
                              upload_status='pending_upload', upload_error='')
 
+    def request_upload(self, task_id):
+        """手动触发某个已完成平台建图任务的上传检查（联网后由后台上传线程执行）。"""
+        tid = str(task_id or '').strip()
+        rec = self.get_task(tid) if tid else None
+        if rec is None or rec.get('source') != 'platform':
+            return False, '未找到平台建图任务: ' + tid
+        if rec.get('status') != 'completed':
+            return False, '任务尚未完成建图，无法上传: ' + tid
+        if rec.get('upload_status') == 'uploaded':
+            return False, '任务已上传平台: ' + tid
+        self._wake.set()
+        logger.info(f'已触发离线建图任务上传检查: {tid}')
+        return True, '已触发上传检查：' + tid + '（联网且文件服务器可达时自动上传）'
+
     def mark_completed(self, task_id, map_name=None):
         """平台建图任务执行完成：登记本地归档，等待联网后上传。"""
         rec = self.get_task(task_id)

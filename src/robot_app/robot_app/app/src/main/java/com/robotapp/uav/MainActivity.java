@@ -3621,8 +3621,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         });
         updateMapBuildButton();
         pageMaps.findViewById(R.id.btn_map_refresh).setOnClickListener(v -> loadMapList());
-        View mapCleanBtn = pageMaps.findViewById(R.id.btn_map_clean);
-        if (mapCleanBtn != null) mapCleanBtn.setOnClickListener(v -> showBuildStoreCleanDialog());
+        View mapOfflineBtn = pageMaps.findViewById(R.id.btn_map_offline);
+        if (mapOfflineBtn != null) mapOfflineBtn.setOnClickListener(v -> showOfflineBuildTasksDialog());
         pageMaps.findViewById(R.id.btn_map_default).setOnClickListener(v -> setDefaultMap());
         pageMaps.findViewById(R.id.btn_map_detail).setOnClickListener(v -> showMapDetail());
         pageMaps.findViewById(R.id.btn_map_delete).setOnClickListener(v -> confirmDeleteMap());
@@ -4181,77 +4181,97 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapDetailActive = false;
     }
 
-    /** 手动清理机载已存建图点云（分片/压缩点云/栅格图），释放磁盘空间。 */
-    private void showBuildStoreCleanDialog() {
+    /** 平台离线建图任务：查看待执行/待上传/已上传任务并支持离线执行、触发上传。 */
+    private void showOfflineBuildTasksDialog() {
         if (ros2 == null || !ros2.isOnline()) {
-            toast("链路未连接，无法读取已存点云");
+            toast("链路未连接，无法读取离线建图任务");
             return;
         }
         ros2.callRobotCommand("BUILD:STORE:LIST", (ok, msg) -> runOnUiThread(() -> {
             if (!ok) {
-                toast("读取已存点云失败：" + msg);
+                toast("读取离线建图任务失败：" + msg);
                 return;
             }
             JSONArray arr;
             try {
                 arr = new JSONArray(msg);
             } catch (Exception e) {
-                toast("解析已存点云列表失败");
-                return;
-            }
-            if (arr.length() == 0) {
-                toast("暂无可清理的建图点云数据");
+                toast("解析离线建图任务列表失败");
                 return;
             }
             final List<JSONObject> entries = new ArrayList<>();
             final List<String> labelList = new ArrayList<>();
-            long total = 0;
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
+                if (o == null || !"platform".equals(o.optString("source", ""))) continue;
                 entries.add(o);
                 long sz = o.optLong("size_bytes", 0);
-                total += sz;
+                String st = o.optString("status", "");
                 String up = o.optString("upload_status", "");
                 String state;
-                if ("uploaded".equals(up)) state = "已上传";
-                else if ("pending_upload".equals(up)) state = "待上传/未执行";
-                else if ("not_upload".equals(up)) state = "本地建图";
-                else state = up.isEmpty() ? "—" : up;
+                if ("uploaded".equals(st)) state = "已上传平台";
+                else if ("executing".equals(st)) state = "执行中";
+                else if ("completed".equals(st) && "uploaded".equals(up)) state = "已上传平台";
+                else if ("completed".equals(st)) state = "待上传（点击触发上传）";
+                else if ("aborted".equals(st)) state = "异常中止（点击重新执行）";
+                else state = "待执行（点击开始离线建图）";
+                String err = o.optString("upload_error", "");
+                if (!err.isEmpty() && !"uploaded".equals(st)) state += " · " + err;
                 labelList.add(String.format(Locale.US, "%s\n%s · %.2f MB · %s",
                         o.optString("map_name", o.optString("task_id", "")),
                         o.optString("task_id", ""), sz / 1048576.0, state));
             }
+            if (entries.isEmpty()) {
+                toast("暂无平台离线建图任务（平台下发 BuildMap 后显示）");
+                return;
+            }
             final CharSequence[] labels = labelList.toArray(new CharSequence[0]);
             new AlertDialog.Builder(this)
-                    .setTitle(String.format(Locale.US, "已存建图点云（共 %.2f MB）",
-                            total / 1048576.0))
-                    .setItems(labels, (d, which) -> {
-                        JSONObject o = entries.get(which);
-                        String tid = o.optString("task_id", "");
-                        confirmCleanBuildStore(tid, o.optString("map_name", tid), false);
-                    })
-                    .setPositiveButton("全部清理", (d, w) ->
-                            confirmCleanBuildStore("", "全部已存建图点云数据", true))
-                    .setNegativeButton("取消", null)
+                    .setTitle("平台离线建图任务")
+                    .setItems(labels, (d, which) -> onOfflineBuildTaskClick(entries.get(which)))
+                    .setNegativeButton("关闭", null)
                     .show();
         }));
     }
 
-    private void confirmCleanBuildStore(String taskId, String name, boolean cleanAll) {
+    private void onOfflineBuildTaskClick(JSONObject o) {
+        final String tid = o.optString("task_id", "");
+        final String name = o.optString("map_name", tid);
+        String st = o.optString("status", "");
+        String up = o.optString("upload_status", "");
+        if (tid.isEmpty()) return;
+        if ("completed".equals(st) && !"uploaded".equals(up)) {
+            ros2.callRobotCommand("BUILD:STORE:UPLOAD:" + tid,
+                    (ok, msg) -> runOnUiThread(() -> toast(ok ? msg : "触发上传失败：" + msg)));
+            return;
+        }
+        if ("uploaded".equals(st) || ("completed".equals(st) && "uploaded".equals(up))) {
+            toast("该任务已上传平台：" + name);
+            return;
+        }
+        if ("executing".equals(st)) {
+            toast("该任务正在执行中：" + name);
+            return;
+        }
+        // 待执行 / 异常中止：确认后启动机载建图，由 App 任务事件与地图页状态同步
         new AlertDialog.Builder(this)
-                .setTitle("确认清理")
-                .setMessage(cleanAll
-                        ? "将删除机载已保存的全部建图点云分片、压缩点云和栅格图，释放磁盘空间。已归档地图和采集数据不受影响。"
-                        : "将删除该任务的建图点云分片、压缩点云和栅格图：\n" + name
-                        + "\n已归档地图和采集数据不受影响。")
-                .setPositiveButton("清理", (d, w) -> {
-                    String cmd = cleanAll ? "BUILD:STORE:CLEAN" : "BUILD:STORE:DEL:" + taskId;
-                    ros2.callRobotCommand(cmd, (ok, msg) -> runOnUiThread(() -> {
-                        toast(ok ? msg : "清理失败：" + msg);
-                        if (ok) loadMapList();
-                    }));
-                })
+                .setTitle("开始离线建图")
+                .setMessage("地图：" + name + "\n任务号：" + tid
+                        + "\n\n将启动机载建图服务，可手持或飞行采集；完成后在任务详情点击终止保存，"
+                        + "联网后自动上传平台。")
+                .setPositiveButton("开始建图", (d, w) -> ros2.callRobotCommand("MAP:EXEC:" + tid,
+                        (ok, msg) -> runOnUiThread(() -> {
+                            if (!ok) {
+                                toast("建图启动失败：" + msg);
+                                return;
+                            }
+                            setMapBuildActive(true);
+                            if (tvMapStatus != null) {
+                                tvMapStatus.setText("离线建图任务执行中：" + name + "（完成后点击停止建图）");
+                            }
+                            toast("离线建图任务已开始：" + name);
+                            loadTasksFromDevice(true);
+                        })))
                 .setNegativeButton("取消", null)
                 .show();
     }
