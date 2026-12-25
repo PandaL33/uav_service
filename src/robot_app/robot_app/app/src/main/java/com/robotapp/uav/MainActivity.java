@@ -692,7 +692,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         tvMapAvoidVal = findViewById(R.id.tv_map_avoid_val);
         // 默认以机载当前配置为准（连接后 AVOID:GET 同步），读取前/读取失败按关闭处理
         avoidRadiusM = 0f;
-        mapViewMode = 0;
+        // 实时点云/点云地图默认机头朝上视角
+        mapViewMode = 2;
+        if (cloudMap != null) cloudMap.setViewMode(mapViewMode);
+        if (consoleLiveCloud != null) consoleLiveCloud.setViewMode(mapViewMode);
+        if (tvMapView != null) tvMapView.setText("视角: 机头朝上");
         if (mapControls == null) return;
         if (tvMapFull != null) tvMapFull.setOnClickListener(v -> toggleMapMainOrMini());
         tvMapView.setOnClickListener(v -> cycleMapViewMode());
@@ -970,6 +974,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         miniFlyMap = findViewById(R.id.mini_fly_map);
         miniCloudMap = findViewById(R.id.mini_cloud_map);
         miniLiveCloud = findViewById(R.id.mini_live_cloud);
+        if (miniLiveCloud != null) miniLiveCloud.setViewMode(mapViewMode);
         if (miniFlyMap != null) miniFlyMap.setLayer(FlyMapView.LAYER_SATELLITE);
         if (miniCloudMap != null) {
             miniCloudMap.setCompact(true);
@@ -1149,6 +1154,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapViewMode = (mapViewMode + 1) % 3;
         cloudMap.setViewMode(mapViewMode);
         if (consoleLiveCloud != null) consoleLiveCloud.setViewMode(mapViewMode);
+        if (miniLiveCloud != null) miniLiveCloud.setViewMode(mapViewMode);
         if (tvMapView != null) {
             tvMapView.setText(mapViewMode == 0 ? "视角: 俯视"
                     : (mapViewMode == 1 ? "视角: 跟随" : "视角: 机头朝上"));
