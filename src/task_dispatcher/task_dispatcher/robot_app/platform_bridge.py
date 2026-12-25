@@ -15,6 +15,7 @@
 import hashlib
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -220,6 +221,45 @@ class PlatformBridge:
         return True
 
     @staticmethod
+    def _normalize_deg(d):
+        while d > 180.0:
+            d -= 360.0
+        while d < -180.0:
+            d += 360.0
+        return d
+
+    @classmethod
+    def _extract_yaw_deg(cls, pos):
+        """从平台航点 pos 提取 ENU 航向角并转为度（d/yaw/heading 为弧度）；缺失返回 None。"""
+        for key in ('d', 'yaw', 'heading', 'w'):
+            if key not in pos or pos.get(key) is None:
+                continue
+            try:
+                v = float(pos.get(key))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(v):
+                return cls._normalize_deg(math.degrees(v))
+        return None
+
+    @classmethod
+    def _fill_auto_yaw(cls, points):
+        """未提供航向的航点按航线几何补方向（首点 0°，其余指向前一航点→本航点）。"""
+        for i, p in enumerate(points):
+            if p.get('w') is not None:
+                continue
+            if i == 0:
+                p['w'] = 0.0
+            else:
+                prev = points[i - 1]
+                dx = (float(p.get('x', 0.0)) - float(prev.get('x', 0.0))) * 2.0 * APP_MAP_RANGE_M
+                dy = (float(p.get('y', 0.0)) - float(prev.get('y', 0.0))) * 2.0 * APP_MAP_RANGE_M
+                if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                    p['w'] = round(cls._normalize_deg(math.degrees(math.atan2(dy, dx))), 3)
+                else:
+                    p['w'] = float(prev.get('w', 0.0) or 0.0)
+
+    @staticmethod
     def _platform_to_app_task(body):
         """平台 body -> App 任务 dict。
 
@@ -236,14 +276,17 @@ class PlatformBridge:
             ex = float(pos.get('x', 0.0) or 0.0)
             ey = float(pos.get('y', 0.0) or 0.0)
             ez = float(pos.get('z', 0.0) or 0.0)
+            yaw = PlatformBridge._extract_yaw_deg(pos)
             points.append({
                 'name': f'航点{i + 1}',
                 'done': False,
                 'x': round(ex / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
                 'y': round(ey / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
                 'height': ez,
-                'w': 0.0,
+                # 保留平台下发的航向角 d（弧度 -> 度），缺失时随后按航线几何补算
+                'w': yaw,
             })
+        PlatformBridge._fill_auto_yaw(points)
         map_name = body.get('mapName') or ''
         now = time.strftime('%Y-%m-%d %H:%M:%S')
         return {
@@ -301,15 +344,36 @@ class PlatformBridge:
                 ex = float(p.get('x', 0.0) or 0.0)
                 ey = float(p.get('y', 0.0) or 0.0)
                 ez = float(p.get('z', 0.0) or 0.0)
+                yaw = PlatformBridge._extract_yaw_deg(p)
                 pts.append({
                     'name': f'航点{i + 1}',
                     'done': False,
                     'x': round(ex / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
                     'y': round(ey / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
                     'height': ez,
-                    'w': 0.0,
+                    'w': yaw,
                 })
+            PlatformBridge._fill_auto_yaw(pts)
             t['points'] = pts
+        else:
+            # 修复旧版投影：points 已归一化但 w 被写成 0，用原始 cruises[].pos.d 反补航向
+            pts = t.get('points') or []
+            cruises = t.get('cruises') or []
+            if pts and cruises:
+                changed = False
+                for i, p in enumerate(pts):
+                    if i >= len(cruises) or not isinstance(p, dict):
+                        continue
+                    c = cruises[i]
+                    pos = c.get('pos') if isinstance(c, dict) and isinstance(c.get('pos'), dict) else c
+                    if not isinstance(pos, dict):
+                        continue
+                    yaw = PlatformBridge._extract_yaw_deg(pos)
+                    if yaw is not None and abs(float(p.get('w', 0.0) or 0.0) - yaw) > 1e-3:
+                        p['w'] = round(yaw, 3)
+                        changed = True
+                if changed:
+                    t['points'] = pts
         return t
 
     # ------------------------------------------------------------ App 事件通知
