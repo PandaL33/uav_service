@@ -3127,6 +3127,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (cloudMap != null && cloudMap.hasCloud()) {
             applyMapClip(execMap, cloudMap.isZClipActive(), cloudMap.getClipLo(), cloudMap.getClipHi());
         }
+        if (execMap != null) execMap.setFlightTrail(null, null);
         execOverlay.setVisibility(View.VISIBLE);
         execTitle.setText(task.name + " · " + task.id);
         boolean execRunningNow = "执行中".equals(task.status);
@@ -4577,7 +4578,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             ys[i] = trailYs.get(i);
         }
         cloudMap.setFlightTrail(xs, ys);
-        if (execMap != null) execMap.setFlightTrail(xs, ys);
+        // 任务详情地图不叠加实际飞行轨迹（黄色线），仅主点云地图保留
     }
 
     /** /robot_app/plan_path 规划轨迹采样点：叠加到点云地图/执行详情地图 */
