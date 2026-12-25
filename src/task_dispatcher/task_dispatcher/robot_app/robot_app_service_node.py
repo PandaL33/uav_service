@@ -927,6 +927,14 @@ class RobotAppServiceNode(Node):
                 except Exception as e:
                     self.get_logger().warning(f'删除当前地图后清理默认点云失败: {e}')
         self.get_logger().info(f'地图已删除: {record.get("name", md5v)}（{md5v}）{switch_note}')
+        # 立即清理关联该地图的任务并通知 App 刷新任务列表，避免残留任务加载错地图
+        if self.platform_bridge is not None:
+            try:
+                self.platform_bridge.purge_tasks_for_map(md5v)
+                self.platform_bridge.sync_platform_tasks()
+                self.platform_bridge.notify_tasks_changed(message='地图已删除，任务列表已刷新')
+            except Exception as e:
+                self.get_logger().warning(f'地图删除后同步任务列表失败: {e}')
         return True, '已删除地图: ' + record.get('name', md5v) + switch_note
 
     def _handle_map_img(self, parts):

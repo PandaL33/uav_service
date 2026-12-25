@@ -506,16 +506,19 @@ class PlatformBridge:
                 records = [m for m in data if isinstance(m, dict)]
         except Exception:
             records = []
+        archived = {str(m.get('md5', '')).lower() for m in records if m.get('md5')}
         if fid:
             for m in records:
                 if fid in (str(m.get('md5', '')), str(m.get('map_file_id', '')),
                            str(m.get('mapFileId', ''))):
                     if m.get('md5'):
                         return m['md5']
+            # 仅当原始 pcd 对应的 md5 仍在已归档地图库中才认作可用地图，
+            # 地图被删后不能再把任务回退到其他/当前地图
             raw = os.path.join(os.path.dirname(config.PCD_FILE_PATH), fid + '.pcd')
             if os.path.isfile(raw):
                 md5 = _file_md5(raw)
-                if md5:
+                if md5 and md5.lower() in archived:
                     return md5
         if name:
             for m in records:
@@ -547,8 +550,18 @@ class PlatformBridge:
                 continue
             app_task = rec.get('app_task') or {}
             t = self._upgrade_app_task(app_task)
-            # 每个任务记录自身关联地图 MD5，App 查看详情时按任务加载对应点云地图
-            t['map_md5'] = self._resolve_task_map_md5(rec) or md5
+            # 每个任务记录自身关联地图 MD5，App 查看详情时按任务加载对应点云地图；
+            # 明确关联的地图已从本地地图库删除时隐藏该任务，不能回退成当前地图导致加载错图
+            resolved = self._resolve_task_map_md5(rec)
+            if not resolved:
+                fid = str(rec.get('mapFileId') or app_task.get('mapFileId') or '').strip()
+                mname = str(rec.get('mapName') or app_task.get('mapName')
+                            or app_task.get('map') or app_task.get('area') or '').strip()
+                if fid or mname:
+                    logger.info(f'平台任务 {tid} 关联地图已删除/未归档，跳过显示')
+                    continue
+                resolved = md5
+            t['map_md5'] = resolved
             platform_tasks.append(t)
         # 平台离线建图任务（BuildMap）同步到 App 任务列表
         try:
@@ -574,6 +587,39 @@ class PlatformBridge:
         with self._lock:
             catalog = self._read_catalog()
             return self._sync_tasks_to_current_map_locked(catalog, md5=md5)
+
+    def purge_tasks_for_map(self, md5):
+        """地图删除后立即清理所有 tasks.json 中引用该地图的任务，避免任务列表残留并加载错图。"""
+        target = str(md5 or '').strip().lower()
+        if not target:
+            return 0
+        removed = 0
+        with self._lock:
+            for path in Path(config.TASKS_DATA_DIR).glob('*/tasks.json'):
+                try:
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                except Exception:
+                    continue
+                if not isinstance(data, list):
+                    continue
+                rest = [t for t in data
+                        if not (isinstance(t, dict) and str(t.get('map_md5', '')).lower() == target)]
+                if len(rest) == len(data):
+                    continue
+                removed += len(data) - len(rest)
+                try:
+                    if rest:
+                        tmp = str(path) + '.tmp'
+                        with open(tmp, 'w', encoding='utf-8') as f:
+                            json.dump(rest, f, ensure_ascii=False)
+                        os.replace(tmp, path)
+                    else:
+                        path.unlink()
+                except Exception as e:
+                    logger.warning(f'清理已删地图任务失败 {path}: {e}')
+        if removed:
+            logger.info(f'已清理 {removed} 个关联已删地图 {target[:8]} 的残留任务')
+        return removed
 
     def list_platform_tasks(self):
         with self._lock:
