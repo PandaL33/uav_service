@@ -40,6 +40,7 @@ public class PointCloudView extends View {
     private String[] wpLabels;
     private int wpCount;
     private final Paint wpLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint wpRoutePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint wpPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint wpText = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -125,6 +126,11 @@ public class PointCloudView extends View {
         wpLinePaint.setStyle(Paint.Style.STROKE);
         wpLinePaint.setStrokeWidth(dp(1.5f));
         wpLinePaint.setColor(0x99FF6B6B);
+        wpRoutePaint.setStyle(Paint.Style.STROKE);
+        wpRoutePaint.setStrokeWidth(dp(4.5f));
+        wpRoutePaint.setStrokeCap(Paint.Cap.ROUND);
+        wpRoutePaint.setStrokeJoin(Paint.Join.ROUND);
+        wpRoutePaint.setColor(0xFF22C55E);
         wpPaint.setStyle(Paint.Style.FILL);
         wpText.setColor(0xFFFFE58F);
         wpText.setTextSize(dp(12f));
@@ -545,68 +551,58 @@ public class PointCloudView extends View {
         return new float[]{x0, y0};
     }
 
-    /** 绘制已标记航点：地面落点 + 竖直引线 + 高度处三角标记与名称，与点云共用同一投影。 */
+    /** 绘制已标记航点：地面落点处红色三角（指向航向）+ 粗绿航线连接，与点云共用同一投影。 */
     private void drawWaypoints(Canvas canvas) {
         if (wpCount <= 0 || cloudXyz == null || cloudN <= 0) return;
-        float[] ground = new float[2];
-        float[] top = new float[2];
+        float[] scratch = new float[2];
         float d = dp(1f);
+        // 粗绿航线：按顺序把航点地面投影连起来
+        float prevX = Float.NaN, prevY = Float.NaN;
+        for (int i = 0; i < wpCount; i++) {
+            if (!worldToScreen(wpWx[i], wpWy[i], 0f, scratch)) {
+                prevX = prevY = Float.NaN;
+                continue;
+            }
+            if (!Float.isNaN(prevX)) {
+                canvas.drawLine(prevX, prevY, scratch[0], scratch[1], wpRoutePaint);
+            }
+            prevX = scratch[0];
+            prevY = scratch[1];
+        }
+        android.graphics.Path p = new android.graphics.Path();
         for (int i = 0; i < wpCount; i++) {
             float wx = wpWx[i];
             float wy = wpWy[i];
-            float wz = wpWz != null && i < wpWz.length ? wpWz[i] : 0f;
+            float[] ground = new float[2];
             if (!worldToScreen(wx, wy, 0f, ground)) continue;
-            if (!worldToScreen(wx, wy, wz, top)) continue;
-            // 地面落点：红圈白心，表示点击/记录的平面位置
-            wpPaint.setStyle(Paint.Style.STROKE);
-            wpPaint.setStrokeWidth(2f * d);
-            wpPaint.setColor(0xFFFFFFFF);
-            canvas.drawCircle(ground[0], ground[1], 5f * d, wpPaint);
-            wpPaint.setColor(0xFFFF4D4F);
-            canvas.drawCircle(ground[0], ground[1], 3f * d, wpPaint);
-            // 航向箭头（地面投影，按 yaw 方向绘制 1.2m 长）
+            float sx = ground[0], sy = ground[1];
+            // 航向角（ENU，0°=+X）投影到屏幕，使三角尖端指向航向
             float yaw = wpYaw != null && i < wpYaw.length ? wpYaw[i] : 0f;
-            float dirX = Float.NaN, dirY = Float.NaN;
-            if (wpYaw != null) {
-                float rad = (float) Math.toRadians(yaw);
-                float[] tip = new float[2];
-                if (worldToScreen(wx + (float) Math.cos(rad) * 1.2f,
-                        wy + (float) Math.sin(rad) * 1.2f, 0f, tip)) {
-                    dirX = tip[0];
-                    dirY = tip[1];
-                    canvas.drawLine(ground[0], ground[1], dirX, dirY, wpLinePaint);
-                    // 箭头两翼
-                    float vx = dirX - ground[0], vy = dirY - ground[1];
-                    float len = (float) Math.hypot(vx, vy);
-                    if (len > 1e-3f) {
-                        float ux = vx / len, uy = vy / len;
-                        float ax = dirX - ux * 12f * d, ay = dirY - uy * 12f * d;
-                        float px = -uy * 6f * d, py = ux * 6f * d;
-                        canvas.drawLine(dirX, dirY, ax + px, ay + py, wpLinePaint);
-                        canvas.drawLine(dirX, dirY, ax - px, ay - py, wpLinePaint);
-                    }
-                }
+            float angle = 90f + yaw;
+            float rad = (float) Math.toRadians(yaw);
+            if (worldToScreen(wx + (float) Math.cos(rad), wy + (float) Math.sin(rad), 0f, scratch)) {
+                angle = (float) Math.toDegrees(Math.atan2(scratch[1] - sy, scratch[0] - sx)) + 90f;
             }
-            // 竖直引线连接到航点高度
-            canvas.drawLine(ground[0], ground[1], top[0], top[1], wpLinePaint);
-            // 航点高度处红色三角
-            android.graphics.Path p = new android.graphics.Path();
-            p.moveTo(top[0], top[1] - 13f * d);
-            p.lineTo(top[0] - 9f * d, top[1] + 9f * d);
-            p.lineTo(top[0] + 9f * d, top[1] + 9f * d);
+            canvas.save();
+            canvas.rotate(angle, sx, sy);
+            p.reset();
+            p.moveTo(sx, sy - 15f * d);
+            p.lineTo(sx - 10f * d, sy + 10f * d);
+            p.lineTo(sx + 10f * d, sy + 10f * d);
             p.close();
             wpPaint.setStyle(Paint.Style.FILL);
             wpPaint.setColor(0xFFFF4D4F);
             canvas.drawPath(p, wpPaint);
             wpPaint.setStyle(Paint.Style.STROKE);
-            wpPaint.setStrokeWidth(1.5f * d);
+            wpPaint.setStrokeWidth(2.5f * d);
             wpPaint.setColor(0xFFFFFFFF);
             canvas.drawPath(p, wpPaint);
+            canvas.restore();
             if (wpLabels != null && i < wpLabels.length && wpLabels[i] != null) {
                 String text = wpYaw != null
                         ? String.format(Locale.US, "%s %.0f°", wpLabels[i], yaw)
                         : wpLabels[i];
-                canvas.drawText(text, top[0] + 11f * d, top[1] + 6f * d, wpText);
+                canvas.drawText(text, sx + 13f * d, sy + 6f * d, wpText);
             }
         }
     }
@@ -783,7 +779,7 @@ public class PointCloudView extends View {
                         float dy = y - lastY;
                         // 单指拖动：水平只改 yaw（绕世界 Z 轴），垂直只改 pitch；无 roll
                         yawDeg = normalizeDeg(yawDeg + dx * ROT_PER_PX);
-                        pitchDeg = clamp(pitchDeg - dy * ROT_PER_PX, PITCH_MIN, PITCH_MAX);
+                        pitchDeg = clamp(pitchDeg + dy * ROT_PER_PX, PITCH_MIN, PITCH_MAX);
                         invalidate();
                     }
                     lastX = x;
