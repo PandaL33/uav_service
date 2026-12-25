@@ -336,9 +336,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView btnExecStop;
     private TextView btnExecClose;
     private TextView btnExecTabMap;
-    private TextView btnExecTabLive;
-    private TextView btnExecTabCloud;
     private TextView btnExecTabLog;
+    private TextView btnExecExport;
 
     private ViewGroup execLiveContainer;
     private View execCloudContainer;
@@ -617,9 +616,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         btnExecStop = findViewById(R.id.btn_exec_stop);
         btnExecClose = findViewById(R.id.btn_exec_close);
         btnExecTabMap = findViewById(R.id.btn_exec_tab_map);
-        btnExecTabLive = findViewById(R.id.btn_exec_tab_live);
-        btnExecTabCloud = findViewById(R.id.btn_exec_tab_cloud);
         btnExecTabLog = findViewById(R.id.btn_exec_tab_log);
+        btnExecExport = findViewById(R.id.btn_exec_export);
 
         execMap = findViewById(R.id.exec_map);
         // 作业地图显示 (0,0,0) 停机坪标注（白色圆点 + 文字）
@@ -1782,9 +1780,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         btnTaskDelete.setOnClickListener(v -> confirmDeleteTask());
 
         btnExecTabMap.setOnClickListener(v -> showExecTab(TAB_MAP));
-        btnExecTabLive.setOnClickListener(v -> showExecTab(TAB_LIVE));
-        btnExecTabCloud.setOnClickListener(v -> showExecTab(TAB_CLOUD));
         btnExecTabLog.setOnClickListener(v -> showExecTab(TAB_LOG));
+        btnExecExport.setOnClickListener(v -> {
+            if (execTask == null) {
+                toast("请先选择任务");
+                return;
+            }
+            String id = execTask.id == null ? "task" : execTask.id.replaceAll("[^0-9A-Za-z_-]", "_");
+            exportWaypointsJson(execTask.points, "task_" + id);
+        });
         findViewById(R.id.btn_exec_cloud_refresh).setOnClickListener(v -> redrawRealtimeClouds());
         btnExecPause.setOnClickListener(v -> toggleExecPause());
         btnExecStop.setOnClickListener(v -> stopExecTask());
@@ -3163,21 +3167,18 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
 
     private void showExecTab(int tab) {
+        // 详情页仅保留作业地图/执行日志；实时画面与实时点云入口已移除
         if (execRtsp != null) {
-            // 仅实时画面页签拉流，离开即停（释放解码与网络）
             execRtspPlaying = false;
             execRtsp.stop();
-            if (tab == TAB_LIVE) execRtsp.start();
         }
-        syncExecGridTimer(tab == TAB_CLOUD);
+        syncExecGridTimer(false);
         execMap.setVisibility(tab == TAB_MAP ? View.VISIBLE : View.GONE);
         if (zclipExecMap != null) zclipExecMap.setVisibility(tab == TAB_MAP ? View.VISIBLE : View.GONE);
-        execLiveContainer.setVisibility(tab == TAB_LIVE ? View.VISIBLE : View.GONE);
-        execCloudContainer.setVisibility(tab == TAB_CLOUD ? View.VISIBLE : View.GONE);
+        execLiveContainer.setVisibility(View.GONE);
+        execCloudContainer.setVisibility(View.GONE);
         execLogContainer.setVisibility(tab == TAB_LOG ? View.VISIBLE : View.GONE);
         setTabChip(btnExecTabMap, tab == TAB_MAP);
-        setTabChip(btnExecTabLive, tab == TAB_LIVE);
-        setTabChip(btnExecTabCloud, tab == TAB_CLOUD);
         setTabChip(btnExecTabLog, tab == TAB_LOG);
     }
 

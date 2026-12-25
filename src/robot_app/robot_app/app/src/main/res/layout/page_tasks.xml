@@ -369,17 +369,56 @@
             </LinearLayout>
 
             <TextView
+                android:id="@+id/btn_exec_tab_map"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_btn_primary"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="作业地图"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/btn_exec_tab_log"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="执行日志"
+                android:textColor="#475467"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/btn_exec_export"
+                android:layout_width="wrap_content"
+                android:layout_height="45dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_btn_white"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="导出json"
+                android:textColor="#475467"
+                android:textSize="17sp" />
+
+            <TextView
                 android:id="@+id/btn_exec_pause"
                 android:layout_width="wrap_content"
                 android:layout_height="45dp"
-                android:layout_marginStart="12dp"
+                android:layout_marginStart="8dp"
                 android:background="@drawable/bg_btn_white"
                 android:gravity="center"
-                android:paddingStart="18dp"
-                android:paddingEnd="18dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
                 android:text="暂停"
                 android:textColor="#475467"
-                android:textSize="18sp" />
+                android:textSize="17sp" />
 
             <TextView
                 android:id="@+id/btn_exec_stop"
@@ -408,67 +447,6 @@
                 android:textSize="18sp" />
         </LinearLayout>
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="60dp"
-            android:background="#FAFBFC"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="21dp"
-            android:paddingEnd="21dp">
-
-            <TextView
-                android:id="@+id/btn_exec_tab_map"
-                android:layout_width="wrap_content"
-                android:layout_height="45dp"
-                android:background="@drawable/bg_btn_primary"
-                android:gravity="center"
-                android:paddingStart="21dp"
-                android:paddingEnd="21dp"
-                android:text="作业地图"
-                android:textColor="#FFFFFF"
-                android:textSize="18sp" />
-
-            <TextView
-                android:id="@+id/btn_exec_tab_live"
-                android:layout_width="wrap_content"
-                android:layout_height="45dp"
-                android:layout_marginStart="9dp"
-                android:background="@drawable/bg_btn_white"
-                android:gravity="center"
-                android:paddingStart="21dp"
-                android:paddingEnd="21dp"
-                android:text="实时画面"
-                android:textColor="#475467"
-                android:textSize="18sp" />
-
-            <TextView
-                android:id="@+id/btn_exec_tab_cloud"
-                android:layout_width="wrap_content"
-                android:layout_height="45dp"
-                android:layout_marginStart="9dp"
-                android:background="@drawable/bg_btn_white"
-                android:gravity="center"
-                android:paddingStart="21dp"
-                android:paddingEnd="21dp"
-                android:text="实时点云"
-                android:textColor="#475467"
-                android:textSize="18sp" />
-
-            <TextView
-                android:id="@+id/btn_exec_tab_log"
-                android:layout_width="wrap_content"
-                android:layout_height="45dp"
-                android:layout_marginStart="9dp"
-                android:background="@drawable/bg_btn_white"
-                android:gravity="center"
-                android:paddingStart="21dp"
-                android:paddingEnd="21dp"
-                android:text="执行日志"
-                android:textColor="#475467"
-                android:textSize="18sp" />
-        </LinearLayout>
-
         <View
             android:layout_width="match_parent"
             android:layout_height="1.5dp"
@@ -488,7 +466,7 @@
                 android:id="@+id/zclip_exec_map"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="top|start"
+                android:layout_gravity="top|end"
                 android:layout_margin="21dp"
                 android:background="@drawable/bg_osd"
                 android:padding="10dp"
