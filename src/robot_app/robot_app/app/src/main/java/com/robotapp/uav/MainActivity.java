@@ -3584,14 +3584,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (btnMapMark != null) {
                 ViewParent mp = btnMapMark.getParent();
                 if (mp instanceof ViewGroup) ((ViewGroup) mp).removeView(btnMapMark);
+                // 宽度收窄为面板内容宽度的 1/3（面板 380dp - padding 16dp = 364dp）
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(135));
+                        dp(121), dp(135));
                 blp.topMargin = dp(4);
                 btnMapMark.setBackgroundResource(R.drawable.bg_btn_white);
                 btnMapMark.setText("记录当前位置");
                 btnMapMark.setTextColor(0xFF475467);
-                btnMapMark.setTextSize(18f);
-                btnMapMark.setPadding(dp(21), 0, dp(21), 0);
+                btnMapMark.setTextSize(15f);
+                btnMapMark.setPadding(dp(8), 0, dp(8), 0);
                 btnMapMark.setGravity(Gravity.CENTER);
                 ((LinearLayout) rightMapSection).addView(btnMapMark, blp);
                 btnMapMark.setVisibility(View.VISIBLE);
