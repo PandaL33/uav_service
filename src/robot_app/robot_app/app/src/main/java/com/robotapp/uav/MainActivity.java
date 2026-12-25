@@ -1285,7 +1285,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         // 始终保留播放器视图，缓冲/追帧时不切走，避免露出背景底图造成闪烁
         playerView.setVisibility(View.VISIBLE);
         videoPlaceholder.setVisibility(View.GONE);
-        if (btnMapMark != null) btnMapMark.setVisibility(live ? View.VISIBLE : View.GONE);
         if (tvMapFull != null) tvMapFull.setText(cam ? "⛶ 大屏" : "🗗 小窗");
         updateMapControlsVisibility();
     }
@@ -3507,33 +3506,32 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapWpInfo = pageMaps.findViewById(R.id.tv_mapwp_info);
         mapWpPanel = pageMaps.findViewById(R.id.map_wp_panel);
         btnMapWpManage = pageMaps.findViewById(R.id.btn_map_wp_manage);
-        // 航点管理移入右上「地图选项」；记录当前位置保持原大按钮（135dp）独立悬浮在实时点云页右侧
-        if (btnMapWpManage != null) {
-            restyleMapOptionButton(btnMapWpManage, "航点管理");
-            ViewParent qp = btnMapWpManage.getParent();
-            if (qp instanceof ViewGroup) ((ViewGroup) qp).removeView(btnMapWpManage);
-            ((LinearLayout) rightMapSection).addView(btnMapWpManage,
-                    new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
-        }
-        if (btnMapMark != null && pageConsole instanceof FrameLayout) {
-            ViewParent mp = btnMapMark.getParent();
-            if (mp instanceof ViewGroup) ((ViewGroup) mp).removeView(btnMapMark);
-            btnMapMark.setLayoutParams(new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(135)));
-            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(135));
-            blp.gravity = Gravity.TOP | Gravity.END;
-            blp.topMargin = dp(21);
-            blp.rightMargin = dp(21);
-            btnMapMark.setLayoutParams(blp);
-            btnMapMark.setBackgroundResource(R.drawable.bg_btn_white);
-            btnMapMark.setText("记录当前位置");
-            btnMapMark.setTextColor(0xFF475467);
-            btnMapMark.setTextSize(18f);
-            btnMapMark.setPadding(dp(21), 0, dp(21), 0);
-            btnMapMark.setGravity(Gravity.CENTER);
-            ((FrameLayout) pageConsole).addView(btnMapMark);
-            btnMapMark.setVisibility(View.GONE);
+        // 记录当前位置（展开面板时保持 135dp 大按钮）与航点管理均收进右上「地图选项」
+        if (rightMapSection instanceof LinearLayout) {
+            if (btnMapMark != null) {
+                ViewParent mp = btnMapMark.getParent();
+                if (mp instanceof ViewGroup) ((ViewGroup) mp).removeView(btnMapMark);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(135));
+                blp.topMargin = dp(4);
+                btnMapMark.setBackgroundResource(R.drawable.bg_btn_white);
+                btnMapMark.setText("记录当前位置");
+                btnMapMark.setTextColor(0xFF475467);
+                btnMapMark.setTextSize(18f);
+                btnMapMark.setPadding(dp(21), 0, dp(21), 0);
+                btnMapMark.setGravity(Gravity.CENTER);
+                ((LinearLayout) rightMapSection).addView(btnMapMark, blp);
+                btnMapMark.setVisibility(View.VISIBLE);
+            }
+            if (btnMapWpManage != null) {
+                restyleMapOptionButton(btnMapWpManage, "航点管理");
+                ViewParent qp = btnMapWpManage.getParent();
+                if (qp instanceof ViewGroup) ((ViewGroup) qp).removeView(btnMapWpManage);
+                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(30));
+                mlp.topMargin = dp(4);
+                ((LinearLayout) rightMapSection).addView(btnMapWpManage, mlp);
+            }
         }
         if (mapWpPanel != null && pageConsole != null) {
             ViewParent wp = mapWpPanel.getParent();
