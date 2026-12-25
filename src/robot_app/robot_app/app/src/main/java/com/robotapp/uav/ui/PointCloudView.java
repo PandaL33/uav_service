@@ -57,18 +57,19 @@ public class PointCloudView extends View {
     private int viewWidth;
     private int viewHeight;
 
-    // 等轴测投影：地面东/南轴分别向屏幕右下/左下投影，高度向上
-    private static final float ISO_COS = 0.866f;   // cos30°
-    private static final float ISO_SIN = 0.5f;     // sin30°
-    private static final float ISO_Z_SCALE = 0.7f; // 高度夸张系数
+    // 转台式正交投影：只允许绕世界 Z 轴的 yaw 与俯仰角 pitch，禁止 roll（画面永不倾斜）
+    private static final float DEFAULT_YAW = 45f;
+    private static final float DEFAULT_PITCH = 55f;
+    private static final float PITCH_MIN = 5f;
+    private static final float PITCH_MAX = 90f;
 
     // 旋转/缩放状态：原点 (0,0,0) 居中，不平移
     private GestureDetector gesture;
     private ScaleGestureDetector scaleGesture;
-    /** 水平拖动：绕 Z 轴偏航角（度） */
-    private float yawDeg;
-    /** 垂直拖动：绕 X 轴俯仰角（度），限制 ±89° 避免翻转 */
-    private float pitchDeg;
+    /** 水平拖动：绕世界 Z 轴偏航角（度） */
+    private float yawDeg = DEFAULT_YAW;
+    /** 垂直拖动：俯仰角（度，90=正俯视），限制 5~90 避免翻转 */
+    private float pitchDeg = DEFAULT_PITCH;
     /** 双指缩放系数 */
     private float zoom = 1f;
     /** 自适应基准比例（初始视角下含原点的投影包围盒适配视口） */
@@ -118,9 +119,9 @@ public class PointCloudView extends View {
 
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
-                // 单指拖动旋转：水平绕 Z 轴、垂直绕 X 轴（不平移）
+                // 单指拖动：水平只改 yaw（绕世界 Z 轴），垂直只改 pitch！不产生 roll
                 yawDeg += dx * ROT_PER_PX;
-                pitchDeg = clamp(pitchDeg + dy * ROT_PER_PX, -89f, 89f);
+                pitchDeg = clamp(pitchDeg + dy * ROT_PER_PX, PITCH_MIN, PITCH_MAX);
                 invalidate();
                 return true;
             }
@@ -128,8 +129,8 @@ public class PointCloudView extends View {
             @Override
             public boolean onDoubleTap(MotionEvent e) {
                 // 双击复位：初始视角 + 1x 缩放，并按当前点云重新自适应基准比例
-                yawDeg = 0;
-                pitchDeg = 0;
+                yawDeg = DEFAULT_YAW;
+                pitchDeg = DEFAULT_PITCH;
                 zoom = 1f;
                 needFit = true;
                 invalidate();
@@ -209,8 +210,8 @@ public class PointCloudView extends View {
 
     /** 复位视角：初始朝向 + 1x 缩放，并按当前点云重新自适应基准比例。 */
     public void resetView() {
-        yawDeg = 0f;
-        pitchDeg = 0f;
+        yawDeg = DEFAULT_YAW;
+        pitchDeg = DEFAULT_PITCH;
         zoom = 1f;
         needFit = true;
         invalidate();
@@ -356,22 +357,25 @@ public class PointCloudView extends View {
         return Color.rgb((int) (r * 255), (int) (g * 255), (int) (b * 255));
     }
 
-    /** 初始视角自适应：含原点 (0,0,0) 在内的投影包围盒适配视口（缩放计算基准） */
+    /** 初始视角自适应：按当前点云的平面半径与高度投影包围盒适配视口（缩放计算基准） */
     private void computeFit() {
-        float maxE = 0f;
+        float maxR = 0f, maxAbsZ = 0f;
         for (int i = 0; i < cloudN; i++) {
-            // y 取反：机载 ENU 北向对应屏幕上方（与旋转投影共用同一约定）
             float x = cloudPts[i * 3];
-            float y = -cloudPts[i * 3 + 1];
-            float px = Math.abs((x - y) * ISO_COS);
-            float py = Math.abs((x + y) * ISO_SIN);
-            if (px > maxE) maxE = px;
-            if (py > maxE) maxE = py;
+            float y = cloudPts[i * 3 + 1];
+            float z = cloudPts[i * 3 + 2];
+            float r = (float) Math.hypot(x, y);
+            if (r > maxR) maxR = r;
+            if (Math.abs(z) > maxAbsZ) maxAbsZ = Math.abs(z);
         }
         if (viewWidth > 0 && viewHeight > 0) {
             float inset = dp(16);
             float half = Math.min(viewWidth - inset * 2, viewHeight - inset * 2) / 2f;
-            baseScale = half / Math.max(maxE, 1e-3f);
+            float sinP = (float) Math.sin(Math.toRadians(pitchDeg));
+            float cosP = (float) Math.cos(Math.toRadians(pitchDeg));
+            float maxPx = maxR;
+            float maxPy = maxR * sinP + maxAbsZ * cosP;
+            baseScale = half / Math.max(Math.max(maxPx, maxPy), 1e-3f);
         }
         needFit = false;
     }
@@ -403,7 +407,7 @@ public class PointCloudView extends View {
         }
     }
 
-    /** 世界 ENU 米坐标 -> 屏幕坐标（与 drawCloud 使用完全相同的投影与缩放）。 */
+    /** 世界 ENU 米坐标 -> 屏幕坐标（与 drawCloud 使用完全相同的转台投影与缩放） */
     private boolean worldToScreen(float wx, float wy, float wz, float[] out) {
         if (viewWidth <= 0 || viewHeight <= 0 || cloudN <= 0) return false;
         if (needFit) computeFit();
@@ -413,17 +417,10 @@ public class PointCloudView extends View {
         float sinYaw = (float) Math.sin(Math.toRadians(yawDeg));
         float cosPitch = (float) Math.cos(Math.toRadians(pitchDeg));
         float sinPitch = (float) Math.sin(Math.toRadians(pitchDeg));
-        float x = wx;
-        float y = -wy; // 与 drawCloud 一致：北向对应屏幕上方
-        float z = wz;
-        float rx = x * cosYaw - y * sinYaw;
-        float ry = x * sinYaw + y * cosYaw;
-        float ry2 = ry * cosPitch - z * sinPitch;
-        float rz = ry * sinPitch + z * cosPitch;
-        float px = (rx - ry2) * ISO_COS;
-        float py = (rx + ry2) * ISO_SIN - rz * ISO_Z_SCALE;
-        out[0] = viewWidth / 2f + px * scale;
-        out[1] = viewHeight / 2f + py * scale;
+        float rx = cosYaw * wx - sinYaw * wy;
+        float ry = sinYaw * wx + cosYaw * wy;
+        out[0] = viewWidth / 2f + rx * scale;
+        out[1] = viewHeight / 2f - (ry * sinPitch + wz * cosPitch) * scale;
         return true;
     }
 
@@ -437,20 +434,13 @@ public class PointCloudView extends View {
         float v = (sy - viewHeight / 2f) / scale;
         float cosYaw = (float) Math.cos(Math.toRadians(yawDeg));
         float sinYaw = (float) Math.sin(Math.toRadians(yawDeg));
-        float cosPitch = (float) Math.cos(Math.toRadians(pitchDeg));
         float sinPitch = (float) Math.sin(Math.toRadians(pitchDeg));
-        // 投影矩阵（z=0）：[u;v] = [[a,b],[c,d]] * [rx;ry]
-        float a = ISO_COS;
-        float b = -ISO_COS * cosPitch;
-        float c = ISO_SIN;
-        float d = ISO_SIN * cosPitch - ISO_Z_SCALE * sinPitch;
-        float det = a * d - b * c;
-        if (Math.abs(det) < 1e-6f) return null;
-        float rx = (u * d - b * v) / det;
-        float ry = (a * v - c * u) / det;
+        if (sinPitch < 0.05f) sinPitch = 0.05f;
+        float rx = u;
+        float ry = -v / sinPitch;
         float x0 = cosYaw * rx + sinYaw * ry;
         float y0 = -sinYaw * rx + cosYaw * ry;
-        return new float[]{x0, -y0}; // 还原 y 取反
+        return new float[]{x0, y0};
     }
 
     /** 绘制已标记航点：地面落点 + 竖直引线 + 高度处三角标记与名称，与点云共用同一投影。 */
@@ -493,7 +483,7 @@ public class PointCloudView extends View {
         }
     }
 
-    /** 真实点云渲染：绕原点旋转（偏航/俯仰）后等轴测投影，原点固定屏幕中心，支持双指缩放 */
+    /** 真实点云渲染：转台式正交投影（只含 yaw 与 pitch），原点固定屏幕中心，支持双指缩放 */
     private void drawCloud(Canvas canvas) {
         if (cloudN == 0) return;
         if (needFit) computeFit();
@@ -507,19 +497,16 @@ public class PointCloudView extends View {
         float dotR = dp(2.5f);
         for (int i = 0; i < cloudN; i++) {
             float x = cloudPts[i * 3];
-            float y = -cloudPts[i * 3 + 1]; // 北向对应屏幕上方
+            float y = cloudPts[i * 3 + 1];
             float z = cloudPts[i * 3 + 2];
-            // 绕 Z 轴偏航
+            // 绕世界 Z 轴偏航（yaw）
             float rx = x * cosYaw - y * sinYaw;
             float ry = x * sinYaw + y * cosYaw;
-            // 绕 X 轴俯仰
-            float ry2 = ry * cosPitch - z * sinPitch;
-            float rz = ry * sinPitch + z * cosPitch;
-            // 等轴测投影，原点 (0,0,0) 投影到屏幕中心
-            float px = (rx - ry2) * ISO_COS;
-            float py = (rx + ry2) * ISO_SIN - rz * ISO_Z_SCALE;
+            // 俯仰（pitch）只压缩地面纵深并抬升高度，不引入画面 roll
+            float sx = cx + rx * scale;
+            float sy = cy - (ry * sinPitch + z * cosPitch) * scale;
             dotPaint.setColor(cloudColors[i]);
-            canvas.drawCircle(cx + px * scale, cy + py * scale, dotR, dotPaint);
+            canvas.drawCircle(sx, sy, dotR, dotPaint);
         }
         // 原点标注：(0,0,0) 固定投影在屏幕中心，旋转/缩放不动
         drawWaypoints(canvas);
