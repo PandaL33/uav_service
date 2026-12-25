@@ -651,9 +651,18 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             else showPage(PAGE_CONSOLE);
         });
         findViewById(R.id.btn_home).setOnClickListener(v -> showPage(PAGE_CONSOLE));
-        btnViewCam.setOnClickListener(v -> switchView(VIEW_CAM));
-        btnViewMap.setOnClickListener(v -> switchView(VIEW_MAP));
-        btnViewLive.setOnClickListener(v -> switchView(VIEW_LIVE));
+        btnViewCam.setOnClickListener(v -> {
+            if (page != PAGE_CONSOLE) showPage(PAGE_CONSOLE);
+            switchView(VIEW_CAM);
+        });
+        btnViewMap.setOnClickListener(v -> {
+            if (page != PAGE_CONSOLE) showPage(PAGE_CONSOLE);
+            switchView(VIEW_MAP);
+        });
+        btnViewLive.setOnClickListener(v -> {
+            if (page != PAGE_CONSOLE) showPage(PAGE_CONSOLE);
+            switchView(VIEW_LIVE);
+        });
 
         // 模式按钮只显示当前“手动/自动”字样，点击切换模式
         btnMode.setOnClickListener(v -> {
@@ -4351,13 +4360,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         btnMaps.setBackgroundResource(target == PAGE_MAPS ? R.drawable.bg_btn_primary : R.drawable.bg_chip);
         // 地图管理入口：所有页面均显示（顶部布局已压缩以完整显示）
         btnMaps.setVisibility(View.VISIBLE);
-        // 顶栏自适应：画面/地图、模式按钮为操控台专属，其余页面隐藏
-        boolean console = target == PAGE_CONSOLE;
-        int barVisibility = console ? View.VISIBLE : View.GONE;
-        btnViewCam.setVisibility(barVisibility);
-        btnViewMap.setVisibility(barVisibility);
-        btnViewLive.setVisibility(barVisibility);
-        btnMode.setVisibility(barVisibility);
+        // 顶栏的画面/地图/实时点云/手动模式按钮在所有页面常驻显示（点击画面类按钮自动回控制台对应视图）
+        btnViewCam.setVisibility(View.VISIBLE);
+        btnViewMap.setVisibility(View.VISIBLE);
+        btnViewLive.setVisibility(View.VISIBLE);
+        btnMode.setVisibility(View.VISIBLE);
         if (target == PAGE_TASKS) refreshTasks();
         if (target == PAGE_MAPS) {
             loadMapList();
