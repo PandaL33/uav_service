@@ -21,6 +21,32 @@
             android:textSize="21sp"
             android:textStyle="bold" />
 
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/tv_qt_ego_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:text="ego_planner: 查询中…"
+            android:textColor="#667085"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/btn_qt_ego"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_btn_primary"
+            android:gravity="center"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="启动"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp" />
+
     </LinearLayout>
 
     <View

@@ -297,6 +297,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     /** 现场建任务：记录当前位置按钮与定位状态 */
     private TextView quickRecordBtn;
     private TextView quickLocStatus;
+    /** 现场建任务：右上 ego_planner 开关与状态 */
+    private TextView quickEgoBtn;
+    private TextView quickEgoStatus;
+    private boolean quickEgoRunning;
+    private boolean quickEgoBusy;
     /** 选中航点坐标步进幅度（米） */
     private static final float COORD_STEP_M = 0.1f;
     /** 最近一次收到的 /robot_app/pcd_map 完整点云（与点云页共用数据源） */
@@ -2214,6 +2219,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         quickRecordBtn = content.findViewById(R.id.btn_qt_record);
         quickLocStatus = content.findViewById(R.id.tv_qt_loc);
         quickRecordBtn.setOnClickListener(v -> recordQuickCurrentPosition(etHeight));
+        quickEgoBtn = content.findViewById(R.id.btn_qt_ego);
+        quickEgoStatus = content.findViewById(R.id.tv_qt_ego_status);
+        quickEgoRunning = false;
+        quickEgoBusy = false;
+        quickEgoBtn.setOnClickListener(v -> toggleQuickEgoPlanner());
+        refreshQuickEgoStatus();
         map.setPickMode(true);
         map.setPadMarker(true);
         map.setOnPointPickListener((x, y) -> {
@@ -2396,6 +2407,68 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         quickCoordPanel = null;
         quickRecordBtn = null;
         quickLocStatus = null;
+        quickEgoBtn = null;
+        quickEgoStatus = null;
+        quickEgoBusy = false;
+    }
+
+    /** 刷新现场建任务页 ego_planner 服务状态 */
+    private void refreshQuickEgoStatus() {
+        if (quickEgoBtn == null && quickEgoStatus == null) return;
+        if (ros2 == null || !ros2.isOnline()) {
+            applyQuickEgoUi(false, "未连接");
+            return;
+        }
+        if (quickEgoStatus != null) quickEgoStatus.setText("ego_planner: 查询中…");
+        ros2.callRobotCommand("SERVICE:ego_planner:status", (ok, msg) -> runOnUiThread(() -> {
+            if (quickEgoBtn == null && quickEgoStatus == null) return;
+            if (!ok) {
+                applyQuickEgoUi(false, "查询失败");
+                return;
+            }
+            quickEgoRunning = msg != null && msg.contains("运行中");
+            applyQuickEgoUi(quickEgoRunning, quickEgoRunning ? "运行中" : "已停止");
+        }));
+    }
+
+    private void applyQuickEgoUi(boolean running, String statusText) {
+        if (quickEgoStatus != null) quickEgoStatus.setText("ego_planner: " + statusText);
+        if (quickEgoBtn != null) {
+            quickEgoBtn.setText(running ? "停止" : "启动");
+            quickEgoBtn.setEnabled(!quickEgoBusy);
+            quickEgoBtn.setAlpha(quickEgoBusy ? 0.45f : 1f);
+        }
+    }
+
+    /** 现场建任务页右上角开关：启动/停止 ego_planner，接收 /pcl_pose 后即可实时位置打点 */
+    private void toggleQuickEgoPlanner() {
+        if (quickEgoBusy) return;
+        if (ros2 == null || !ros2.isOnline()) {
+            toast("链路未连接，无法控制 ego_planner");
+            return;
+        }
+        final boolean target = !quickEgoRunning;
+        quickEgoBusy = true;
+        if (quickEgoStatus != null) {
+            quickEgoStatus.setText("ego_planner: " + (target ? "启动中…" : "停止中…"));
+        }
+        if (quickEgoBtn != null) {
+            quickEgoBtn.setEnabled(false);
+            quickEgoBtn.setAlpha(0.45f);
+        }
+        ros2.callRobotCommand("SERVICE:ego_planner:" + (target ? "start" : "stop"), (ok, msg) ->
+                runOnUiThread(() -> {
+                    quickEgoBusy = false;
+                    if (quickEgoBtn == null && quickEgoStatus == null) return;
+                    if (!ok) {
+                        toast((target ? "启动" : "停止") + " ego_planner 失败：" + msg);
+                        refreshQuickEgoStatus();
+                        return;
+                    }
+                    quickEgoRunning = target;
+                    applyQuickEgoUi(target, target ? "运行中" : "已停止");
+                    toast(target ? "ego_planner 已启动，等待 /pcl_pose" : "ego_planner 已停止");
+                }));
     }
 
     /** 现场建任务：用 /pcl_pose（或 /lio/odom）刷新左侧地图飞机标记与定位状态 */
