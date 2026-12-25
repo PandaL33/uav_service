@@ -83,8 +83,8 @@ PCD_ARCHIVE_NAME_FMT = 'point_cloud_%Y%m%d_%H%M%S.pcd'  # 文件名（时间戳�
 # ---------------- 点云发布参数（与 App 端协议一致） ----------------
 PCD_CHUNK_POINTS = 2000       # 每块点数
 PCD_MAX_POINTS = 240000       # 发布点数上限
-PCD_VOXEL_CELL = 1.50         # 体素降采样尺寸（米），输出点数过多时会自动放大
-CLOUD_FILE_VOXEL_CELL = 1.50  # 点云详情下发体素降采样尺寸（米）
+PCD_VOXEL_CELL = 0.50         # 体素降采样尺寸（米），输出点数过多时会自动放大
+CLOUD_FILE_VOXEL_CELL = 0.50  # 点云详情下发体素降采样尺寸（米）
 CLOUD_FILE_MAX_POINTS = 100000  # 点云详情下发点数上限
 
 # ---------------- 避障距离配置 ----------------
