@@ -28,6 +28,8 @@ logger = logging.getLogger('task_dispatcher.platform_bridge')
 
 # 平台任务目录（按 mapFileId 索引，跨地图保存平台下发过的任务）
 PLATFORM_TASKS_CATALOG = os.path.join(config.MAP_DATA_DIR, 'platform_tasks.json')
+# App 端手动删除的平台任务记录（隐藏，避免 TASKS:LOAD 同步时重新出现；平台重新下发同 ID 时清除）
+DELETED_PLATFORM_TASKS = os.path.join(config.MAP_DATA_DIR, 'platform_tasks_deleted.json')
 
 # 与 App 端 RobotConfig.MAP_RANGE_M 保持一致：App 归一化坐标 0~1 对应 ENU [-80m, 80m]
 APP_MAP_RANGE_M = 80.0
@@ -79,8 +81,13 @@ class PlatformBridge:
 
     def on_platform_build_map_task(self, task_info):
         """平台下发 BuildMap：保存任务号/地图信息并同步到 App 任务列表。"""
-        existing = self.build_store.get_task(
-            str(task_info.get('task_id') or task_info.get('taskId') or ''))
+        tid = str(task_info.get('task_id') or task_info.get('taskId') or '')
+        with self._lock:
+            deleted = self._read_deleted_locked()
+            if tid in deleted:
+                deleted.discard(tid)
+                self._write_deleted_locked(deleted)
+        existing = self.build_store.get_task(tid)
         if existing:
             rec = existing
         else:
@@ -172,6 +179,45 @@ class PlatformBridge:
             os.replace(tmp, PLATFORM_TASKS_CATALOG)
         except Exception as e:
             logger.error(f'写入平台任务目录失败: {e}')
+
+    def _read_deleted_locked(self):
+        try:
+            with open(DELETED_PLATFORM_TASKS, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return {str(x) for x in data if x}
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            logger.warning(f'读取已删除平台任务记录失败: {e}')
+        return set()
+
+    def _write_deleted_locked(self, deleted):
+        try:
+            os.makedirs(os.path.dirname(DELETED_PLATFORM_TASKS), exist_ok=True)
+            tmp = DELETED_PLATFORM_TASKS + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(sorted(deleted), f, ensure_ascii=False, indent=2)
+            os.replace(tmp, DELETED_PLATFORM_TASKS)
+        except Exception as e:
+            logger.error(f'写入已删除平台任务记录失败: {e}')
+
+    def delete_platform_task(self, task_id):
+        """App 删除平台下发任务：加入隐藏记录并从任务目录移除，后续 LOAD 不再恢复。"""
+        tid = str(task_id or '').strip()
+        if not tid:
+            return False
+        with self._lock:
+            deleted = self._read_deleted_locked()
+            deleted.add(tid)
+            self._write_deleted_locked(deleted)
+            catalog = self._read_catalog()
+            if tid in catalog:
+                del catalog[tid]
+                self._write_catalog(catalog)
+            self._sync_tasks_to_current_map_locked(catalog)
+        logger.info(f'App 已删除平台下发任务: {tid}')
+        return True
 
     @staticmethod
     def _platform_to_app_task(body):
@@ -291,6 +337,10 @@ class PlatformBridge:
             return None
         app_task = self._platform_to_app_task(body)
         with self._lock:
+            deleted = self._read_deleted_locked()
+            if task_id in deleted:
+                deleted.discard(task_id)
+                self._write_deleted_locked(deleted)
             catalog = self._read_catalog()
             catalog[task_id] = {
                 'taskId': task_id,
@@ -427,7 +477,10 @@ class PlatformBridge:
             except Exception:
                 local_tasks = []
         platform_tasks = []
+        deleted_ids = self._read_deleted_locked()
         for tid, rec in catalog.items():
+            if str(tid) in deleted_ids:
+                continue
             app_task = rec.get('app_task') or {}
             t = self._upgrade_app_task(app_task)
             # 每个任务记录自身关联地图 MD5，App 查看详情时按任务加载对应点云地图
@@ -437,6 +490,8 @@ class PlatformBridge:
         try:
             for rec in self.build_store.list_tasks(include_local=False):
                 if rec.get('source') == 'platform':
+                    if str(rec.get('task_id', '')) in deleted_ids:
+                        continue
                     platform_tasks.append(self._offline_build_task_to_app(rec, md5))
         except Exception as e:
             logger.warning(f'同步离线建图任务到 App 失败: {e}')

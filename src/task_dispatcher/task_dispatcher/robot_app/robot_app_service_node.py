@@ -1011,8 +1011,10 @@ class RobotAppServiceNode(Node):
             path = self._task_list_path(md5)
             tasks = self._load_task_list(path)
             target = next((t for t in tasks if str(t.get('id')) == tid), None)
-            if target and target.get('source') == 'platform':
-                return False, '平台下发任务由平台管理，App 不能删除'
+            if target and (target.get('source') == 'platform' or target.get('platform') is True):
+                if self.platform_bridge is not None and self.platform_bridge.delete_platform_task(tid):
+                    return True, '已删除平台下发任务 %s' % tid
+                return False, '平台下发任务删除失败: ' + tid
             rest = [t for t in tasks if str(t.get('id')) != tid]
             if len(rest) == len(tasks):
                 return False, '任务不存在: ' + tid

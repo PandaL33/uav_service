@@ -1868,7 +1868,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             btnTaskStart.setText(running ? "执行中" : "离线建图");
             btnTaskStart.setVisibility(running ? View.GONE : View.VISIBLE);
             btnTaskStop.setVisibility(running ? View.VISIBLE : View.GONE);
-            if (btnTaskDelete != null) btnTaskDelete.setVisibility(View.GONE);
+            if (btnTaskDelete != null) btnTaskDelete.setVisibility(running ? View.GONE : View.VISIBLE);
             String hint = "平台建图任务：可离线执行，完成后保存点云，联网后自动上传平台";
             if ("已完成".equals(t.status)) hint = "建图已完成并已上传平台";
             else if ("待上传".equals(t.status)) hint = "离线建图已完成，点云已保存，联网后自动上传平台";
@@ -1879,9 +1879,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             btnTaskStart.setText("开始任务");
             btnTaskStart.setVisibility(running ? View.GONE : View.VISIBLE);
             btnTaskStop.setVisibility(running ? View.VISIBLE : View.GONE);
-            // 平台任务由平台管理；执行中的任务禁止删除，避免机载仍在执行而 App 丢失记录
+            // 执行中的任务禁止删除，避免机载仍在执行而 App 丢失记录
             if (btnTaskDelete != null) {
-                btnTaskDelete.setVisibility(!t.platform && !running ? View.VISIBLE : View.GONE);
+                btnTaskDelete.setVisibility(!running ? View.VISIBLE : View.GONE);
             }
             if (t.platform) {
                 detailHint.setText("平台下发任务：可离线在 App 执行与停止");
@@ -2040,10 +2040,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (selectedTask == null) return;
         final TaskItem target = selectedTask;
         if (target.platform) {
-            detailHint.setText("平台下发任务由平台管理，App 不可删除");
-            detailHint.setVisibility(View.VISIBLE);
-            toast("平台任务不可在 App 删除");
-            return;
+            // 平台下发任务也允许在 App 删除（机载记入隐藏列表，下一次 LOAD 不会重新出现）
+            detailHint.setVisibility(View.GONE);
         }
         if ("执行中".equals(target.status)) {
             toast("任务执行中，请先停止再删除");
