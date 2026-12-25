@@ -392,11 +392,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             ui.postDelayed(this, EXEC_GRID_REFRESH_MS);
         }
     };
-    // 建图标记航点覆盖层：建图过程中在实时点云上点击标记，完成后自动生成任务并可导出 JSON
-    private View mapWpOverlay;
-    private PointCloudMapView mapWpMap;
+    // 建图标记航点：直接叠加在实时点云页面，管理按钮从右下角展开/收起
+    private View mapWpPanel;
     private TextView mapWpInfo;
     private TextView btnMapMark;
+    private TextView btnMapWpManage;
+    private boolean mapWpPanelExpanded;
     private final List<TaskItem.Point> mapMarkPicked = new ArrayList<>();
     /** 本轮建图标记是否已自动/手动生成过任务（避免 COMPLETED 重复生成） */
     private boolean mapMarkTaskGenerated;
@@ -3402,24 +3403,22 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         pageMaps.findViewById(R.id.btn_mlive_refresh).setOnClickListener(
                 v -> ros2.requestGridPcd());
 
-        // 建图标记航点：与实时点云共用 GRID:GET 定时拉取，点击点云地图添加航点
-        btnMapMark = pageMaps.findViewById(R.id.btn_map_mark);
-        mapWpOverlay = pageMaps.findViewById(R.id.map_wp_overlay);
-        mapWpMap = pageMaps.findViewById(R.id.map_wp_map);
+        // 建图标记航点：直接叠加在实时点云页，点击点云取点；右下角航点管理仅展开按钮面板
+        btnMapMark = pageMaps.findViewById(R.id.btn_mapwp_record);
         mapWpInfo = pageMaps.findViewById(R.id.tv_mapwp_info);
-        mapWpOverlay.setClickable(true);
-        mapWpMap.setPickMode(true);
-        mapWpMap.setPadMarker(true);
-        mapWpMap.setOnPointPickListener(this::addMapMarkPoint);
-        // 实时点云页「标记航点」：一键把无人机当前位置设为航点；
-        // 长按打开原有的建图标记航点页（手动点选/清空/导出/生成任务）。
-        btnMapMark.setOnClickListener(v -> addCurrentUavWaypoint());
-        btnMapMark.setOnLongClickListener(v -> {
-            showMapMarkOverlay();
-            return true;
+        mapWpPanel = pageMaps.findViewById(R.id.map_wp_panel);
+        btnMapWpManage = pageMaps.findViewById(R.id.btn_map_wp_manage);
+        mapLiveCloud.setPickMode(true);
+        mapLiveCloud.setOnPointPickListener((wx, wy) -> {
+            float nx = metersToNorm(wx), ny = metersToNorm(wy);
+            if (nx < 0f || nx > 1f || ny < 0f || ny > 1f) {
+                toast("取点超出地图范围");
+                return;
+            }
+            addMapMarkPoint(nx, ny);
         });
-        pageMaps.findViewById(R.id.btn_map_wp_manage).setOnClickListener(
-                v -> showMapMarkOverlay());
+        btnMapMark.setOnClickListener(v -> addCurrentUavWaypoint());
+        btnMapWpManage.setOnClickListener(v -> setMapWpPanelExpanded(!mapWpPanelExpanded));
         pageMaps.findViewById(R.id.btn_mapwp_undo).setOnClickListener(v -> {
             if (mapMarkPicked.isEmpty()) {
                 toast("暂无可撤销的航点");
@@ -3444,26 +3443,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 v -> generateTaskFromMapMarks(true));
     }
 
-    /** 打开建图标记航点覆盖层：立即拉取一次实时点云并每 5s 自动刷新 */
-    private void showMapMarkOverlay() {
-        if (mapWpOverlay == null || mapWpMap == null) return;
-        if (mapLiveOverlay != null && mapLiveOverlay.getVisibility() == View.VISIBLE) {
-            hideMapLiveCloud();
-        }
-        if (mapImgViewer != null && mapImgViewer.getVisibility() == View.VISIBLE) {
-            mapImgViewer.setVisibility(View.GONE);
-        }
-        mapWpMap.setCloud(null, 0);
-        mapWpMap.setPickMode(true);
+    /** 展开/收起实时点云页右下角的航点管理按钮面板（不跳页面） */
+    private void setMapWpPanelExpanded(boolean expanded) {
+        mapWpPanelExpanded = expanded;
+        if (mapWpPanel != null) mapWpPanel.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        if (btnMapWpManage != null) btnMapWpManage.setText(expanded ? "收起" : "航点管理");
         syncMapWpWaypoints();
-        refreshMapMarkInfo();
-        mapWpOverlay.setVisibility(View.VISIBLE);
-        syncMapLiveTimer(true);
-    }
-
-    private void hideMapMarkOverlay() {
-        if (mapWpOverlay != null) mapWpOverlay.setVisibility(View.GONE);
-        syncMapLiveTimer(false);
     }
 
     /** 一键把无人机当前 ENU 位置加入建图标记航点 */
@@ -3511,31 +3496,28 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 false, px, py, RobotConfig.DEFAULT_TASK_HEIGHT_M, w));
         syncMapWpWaypoints();
         refreshMapMarkInfo();
-        toast("已记录当前位置为航点 " + mapMarkPicked.size());
+        toast("已添加航点 " + mapMarkPicked.size() + "（点击点云可继续标记）");
     }
 
-    /** 同步建图标记航点到点云地图并更新左侧按钮角标 */
+    /** 同步建图标记航点到实时点云视图（世界 ENU 米坐标，与点云同一投影） */
     private void syncMapWpWaypoints() {
         if (btnMapMark != null) {
-            btnMapMark.setText(mapMarkPicked.isEmpty()
-                    ? "记录当前位置" : "记录当前位置（" + mapMarkPicked.size() + "）");
+            btnMapMark.setText("记录当前位置");
         }
-        if (mapWpMap == null) return;
+        if (mapLiveCloud == null) return;
         int n = mapMarkPicked.size();
         float[] xs = new float[n];
         float[] ys = new float[n];
-        float[] hs = new float[n];
         float[] zs = new float[n];
         String[] labels = new String[n];
         for (int i = 0; i < n; i++) {
             TaskItem.Point p = mapMarkPicked.get(i);
-            xs[i] = p.x;
-            ys[i] = p.y;
-            hs[i] = p.w;
+            xs[i] = mapToMeters(p.x);
+            ys[i] = mapToMeters(p.y);
             zs[i] = p.height;
             labels[i] = p.name;
         }
-        mapWpMap.setWaypoints(xs, ys, labels, hs, zs);
+        mapLiveCloud.setWaypoints(xs, ys, labels, zs);
     }
 
     private void refreshMapMarkInfo() {
@@ -3648,21 +3630,24 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }, "waypoint-export").start();
     }
 
-    /** 打开实时点云覆盖层：立即拉取一次并每 5s 自动刷新 */
+    /** 打开实时点云覆盖层：立即拉取一次并每 5s 自动刷新（保留上次视角与缩放） */
     private void showMapLiveCloud() {
         if (mapLiveOverlay == null) return;
-        if (mapWpOverlay != null && mapWpOverlay.getVisibility() == View.VISIBLE) {
-            hideMapMarkOverlay();
+        if (mapImgViewer != null && mapImgViewer.getVisibility() == View.VISIBLE) {
+            mapImgViewer.setVisibility(View.GONE);
         }
-        mapLiveCloud.setCloud(null, 0);
+        mapLiveCloud.setPickMode(true);
         refreshAllZPanels();
         if (mapLiveInfo != null) mapLiveInfo.setText("拉取中…");
         mapLiveOverlay.setVisibility(View.VISIBLE);
+        setMapWpPanelExpanded(false);
+        syncMapWpWaypoints();
         syncMapLiveTimer(true);
     }
 
     private void hideMapLiveCloud() {
         if (mapLiveOverlay != null) mapLiveOverlay.setVisibility(View.GONE);
+        setMapWpPanelExpanded(false);
         syncMapLiveTimer(false);
     }
 
@@ -4168,9 +4153,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (mapLiveOverlay != null && mapLiveOverlay.getVisibility() == View.VISIBLE) {
                 hideMapLiveCloud();
             }
-            if (mapWpOverlay != null && mapWpOverlay.getVisibility() == View.VISIBLE) {
-                hideMapMarkOverlay();
-            }
             if (mapCloudOverlay != null && mapCloudOverlay.getVisibility() == View.VISIBLE) {
                 hideMapDetail();
             }
@@ -4206,10 +4188,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private boolean handleOverlayBack() {
         if (quickOverlay.getVisibility() == View.VISIBLE) {
             hideQuickTask();
-            return true;
-        }
-        if (mapWpOverlay != null && mapWpOverlay.getVisibility() == View.VISIBLE) {
-            hideMapMarkOverlay();
             return true;
         }
         if (mapLiveOverlay != null && mapLiveOverlay.getVisibility() == View.VISIBLE) {
@@ -4555,21 +4533,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (consoleLiveCloud != null) consoleLiveCloud.setCloud(xyz, count);
             if (mapLiveOverlay != null
                     && mapLiveOverlay.getVisibility() == View.VISIBLE) {
-                mapLiveCloud.setCloud(xyz, count);
+                // 空数据时保留上一次点云与当前缩放视角，避免定时刷新导致画面/缩放复位
+                if (count > 0) mapLiveCloud.setCloud(xyz, count);
                 syncCloudZToLive();
+                syncMapWpWaypoints();
                 if (mapLiveInfo != null) {
                     mapLiveInfo.setText(count > 0
                             ? count + " 点 · " + new SimpleDateFormat("HH:mm:ss", Locale.US)
                             .format(new Date()) + " 刷新"
                             : "暂无数据");
-                }
-            }
-            if (mapWpOverlay != null && mapWpOverlay.getVisibility() == View.VISIBLE) {
-                mapWpMap.setCloud(xyz, count);
-                syncMapWpWaypoints();
-                if (mapWpInfo != null) {
-                    mapWpInfo.setText("已标记 " + mapMarkPicked.size() + " 个航点 · "
-                            + (count > 0 ? count + " 点" : "暂无点云"));
                 }
             }
             if (count > 0) {
