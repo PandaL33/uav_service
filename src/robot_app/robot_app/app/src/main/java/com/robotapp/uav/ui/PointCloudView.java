@@ -73,6 +73,12 @@ public class PointCloudView extends View {
     private float pitchDeg = DEFAULT_PITCH;
     /** 双指缩放系数 */
     private float zoom = 1f;
+    /** 双指平移（屏幕像素偏移） */
+    private float panX = 0f, panY = 0f;
+    /** 单指/双指触控跟踪 */
+    private float downX, downY, lastX, lastY, multiMidX, multiMidY;
+    private boolean dragging, multiPanning;
+    private int touchSlop;
     /** 自适应基准比例（初始视角下含原点的投影包围盒适配视口） */
     private float baseScale = 1f;
     private boolean needFit = true;
@@ -123,25 +129,24 @@ public class PointCloudView extends View {
         wpText.setColor(0xFFFFE58F);
         wpText.setTextSize(dp(12f));
         wpText.setShadowLayer(4f, 0f, 0f, 0xCC101828);
+        touchSlop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
         gesture = new GestureDetector(getContext(), new GestureDetector.SimpleOnGestureListener() {
             @Override
             public boolean onDown(MotionEvent e) { return true; }
 
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
-                // 单指拖动：水平只改 yaw（绕世界 Z 轴），垂直只改 pitch！不产生 roll
-                yawDeg += dx * ROT_PER_PX;
-                pitchDeg = clamp(pitchDeg + dy * ROT_PER_PX, PITCH_MIN, PITCH_MAX);
-                invalidate();
-                return true;
+                return false; // 拖动旋转/双指平移在 onTouchEvent 里按真实手指位移处理
             }
 
             @Override
             public boolean onDoubleTap(MotionEvent e) {
-                // 双击复位：初始视角 + 1x 缩放，并按当前点云重新自适应基准比例
+                // 双击复位：初始视角 + 1x 缩放 + 平移归零，并按当前点云重新自适应基准比例
                 yawDeg = DEFAULT_YAW;
                 pitchDeg = DEFAULT_PITCH;
                 zoom = 1f;
+                panX = 0f;
+                panY = 0f;
                 needFit = true;
                 invalidate();
                 return true;
@@ -153,7 +158,9 @@ public class PointCloudView extends View {
                         || viewWidth <= 0 || viewHeight <= 0) {
                     return super.onSingleTapUp(e);
                 }
-                float[] w = screenToWorldGround(e.getX(), e.getY());
+                // 优先拾取点击处最近的可见点云点（保留其真实平面位置）；附近无点时退回地面反投影
+                float[] w = pickNearestCloudPoint(e.getX(), e.getY());
+                if (w == null) w = screenToWorldGround(e.getX(), e.getY());
                 if (w != null) pickListener.onPointPick(w[0], w[1]);
                 return true;
             }
@@ -298,7 +305,8 @@ public class PointCloudView extends View {
     }
 
     private float effectiveYaw() {
-        return (viewMode == 2 && deviceValid) ? yawDeg + deviceHeading : yawDeg;
+        // 机头朝上：让设备当前 ENU 航向指向屏幕上方（屏幕纵轴为 -y）
+        return (viewMode == 2 && deviceValid) ? (90f - deviceHeading) : yawDeg;
     }
     public float getZMin() { return cloudZMin; }
     public float getZMax() { return cloudZMax; }
@@ -476,9 +484,45 @@ public class PointCloudView extends View {
         float dx = wx - centerWorldX(), dy = wy - centerWorldY();
         float rx = cosYaw * dx - sinYaw * dy;
         float ry = sinYaw * dx + cosYaw * dy;
-        out[0] = viewWidth / 2f + rx * scale;
-        out[1] = viewHeight / 2f - (ry * sinPitch + wz * cosPitch) * scale;
+        out[0] = viewWidth / 2f + panX + rx * scale;
+        out[1] = viewHeight / 2f + panY - (ry * sinPitch + wz * cosPitch) * scale;
         return true;
+    }
+
+    /** 屏幕点击拾取：返回距离点击位置最近且在阈值内的点云世界坐标（米）。 */
+    private float[] pickNearestCloudPoint(float sx, float sy) {
+        if (cloudXyz == null || cloudN <= 0 || viewWidth <= 0 || viewHeight <= 0) return null;
+        if (needFit) computeFit();
+        float scale = baseScale * zoom;
+        if (scale <= 0f) return null;
+        float effYaw = effectiveYaw();
+        float cosYaw = (float) Math.cos(Math.toRadians(effYaw));
+        float sinYaw = (float) Math.sin(Math.toRadians(effYaw));
+        float cosPitch = (float) Math.cos(Math.toRadians(pitchDeg));
+        float sinPitch = (float) Math.sin(Math.toRadians(pitchDeg));
+        float cx = viewWidth / 2f + panX, cy = viewHeight / 2f + panY;
+        float cwx = centerWorldX(), cwy = centerWorldY();
+        float bestD2 = dp(42f) * dp(42f);
+        float bestX = 0f, bestY = 0f;
+        boolean found = false;
+        for (int i = 0; i < cloudN; i++) {
+            float x = cloudPts[i * 3] - cwx;
+            float y = cloudPts[i * 3 + 1] - cwy;
+            float z = cloudPts[i * 3 + 2];
+            float rx = x * cosYaw - y * sinYaw;
+            float ry = x * sinYaw + y * cosYaw;
+            float px = cx + rx * scale;
+            float py = cy - (ry * sinPitch + z * cosPitch) * scale;
+            float ddx = px - sx, ddy = py - sy;
+            float d2 = ddx * ddx + ddy * ddy;
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                bestX = cloudPts[i * 3];
+                bestY = cloudPts[i * 3 + 1];
+                found = true;
+            }
+        }
+        return found ? new float[]{bestX, bestY} : null;
     }
 
     /** 屏幕坐标 -> 地面(z=0) ENU 米坐标（worldToScreen 在 z=0 平面上的解析逆变换）。 */
@@ -487,8 +531,8 @@ public class PointCloudView extends View {
         if (needFit) computeFit();
         float scale = baseScale * zoom;
         if (scale <= 0f) return null;
-        float u = (sx - viewWidth / 2f) / scale;
-        float v = (sy - viewHeight / 2f) / scale;
+        float u = (sx - (viewWidth / 2f + panX)) / scale;
+        float v = (sy - (viewHeight / 2f + panY)) / scale;
         float effYaw = effectiveYaw();
         float cosYaw = (float) Math.cos(Math.toRadians(effYaw));
         float sinYaw = (float) Math.sin(Math.toRadians(effYaw));
@@ -577,8 +621,8 @@ public class PointCloudView extends View {
         float cosPitch = (float) Math.cos(Math.toRadians(pitchDeg));
         float sinPitch = (float) Math.sin(Math.toRadians(pitchDeg));
         float scale = baseScale * zoom;
-        float cx = viewWidth / 2f;
-        float cy = viewHeight / 2f;
+        float cx = viewWidth / 2f + panX;
+        float cy = viewHeight / 2f + panY;
         float cwx = centerWorldX(), cwy = centerWorldY();
         float dotR = dp(2.5f);
         for (int i = 0; i < cloudN; i++) {
@@ -676,14 +720,100 @@ public class PointCloudView extends View {
         canvas.drawText(deviceLabel, sx + 12f * d, sy + 6f * d, devPaint);
     }
 
+    private static float multiMidX(MotionEvent e) {
+        if (e.getPointerCount() < 2) return e.getX();
+        return (e.getX(0) + e.getX(1)) * 0.5f;
+    }
+
+    private static float multiMidY(MotionEvent e) {
+        if (e.getPointerCount() < 2) return e.getY();
+        return (e.getY(0) + e.getY(1)) * 0.5f;
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        // 仅真实点云（已采点云详情页）响应旋转/缩放，seed 缩略图不拦截点击
+        // 仅真实点云（已采点云详情页）响应旋转/缩放/平移，seed 缩略图不拦截点击
         if (cloudXyz == null) return super.onTouchEvent(event);
-        scaleGesture.onTouchEvent(event);
-        if (!scaleGesture.isInProgress()) {
-            gesture.onTouchEvent(event);
+        int action = event.getActionMasked();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                downX = lastX = event.getX();
+                downY = lastY = event.getY();
+                dragging = false;
+                multiPanning = false;
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                multiPanning = true;
+                dragging = false;
+                multiMidX = multiMidX(event);
+                multiMidY = multiMidY(event);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (event.getPointerCount() >= 2) {
+                    float mx = multiMidX(event);
+                    float my = multiMidY(event);
+                    if (!multiPanning) {
+                        multiPanning = true;
+                        multiMidX = mx;
+                        multiMidY = my;
+                    } else {
+                        // 双指平移：跟随双指中点移动
+                        panX += mx - multiMidX;
+                        panY += my - multiMidY;
+                        multiMidX = mx;
+                        multiMidY = my;
+                        invalidate();
+                    }
+                } else {
+                    if (multiPanning) {
+                        // 从双指变单指：重置基准，避免视角跳变
+                        multiPanning = false;
+                        lastX = event.getX();
+                        lastY = event.getY();
+                        downX = lastX;
+                        downY = lastY;
+                        break;
+                    }
+                    float x = event.getX(), y = event.getY();
+                    if (!dragging && Math.hypot(x - downX, y - downY) > touchSlop) {
+                        dragging = true;
+                    }
+                    if (dragging) {
+                        float dx = x - lastX;
+                        float dy = y - lastY;
+                        // 单指拖动：水平只改 yaw（绕世界 Z 轴），垂直只改 pitch；无 roll
+                        yawDeg = normalizeDeg(yawDeg + dx * ROT_PER_PX);
+                        pitchDeg = clamp(pitchDeg - dy * ROT_PER_PX, PITCH_MIN, PITCH_MAX);
+                        invalidate();
+                    }
+                    lastX = x;
+                    lastY = y;
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+                // 抬起一指后剩下的一指重新作为拖动起点
+                multiPanning = false;
+                lastX = event.getX();
+                lastY = event.getY();
+                downX = lastX;
+                downY = lastY;
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                dragging = false;
+                multiPanning = false;
+                break;
+            default:
+                break;
         }
+        scaleGesture.onTouchEvent(event);
+        gesture.onTouchEvent(event);
         return true;
+    }
+
+    private static float normalizeDeg(float d) {
+        while (d > 180f) d -= 360f;
+        while (d < -180f) d += 360f;
+        return d;
     }
 }
