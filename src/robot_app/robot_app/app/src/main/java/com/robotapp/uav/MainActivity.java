@@ -254,6 +254,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView tvSpeed;
     private TextView tvHeading;
     private TextView tvCoord;
+    /** 遥测面板底部：建图服务/导航服务状态 */
+    private TextView tvTeleSvc;
     private TextView btnTakeoff;
     private TextView tvNavWp;
     /** 已标注航点弹窗（可滑动列表 + 行内删除按钮）见 showWaypointDropdown */
@@ -580,6 +582,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         tvSpeed = findViewById(R.id.tv_speed);
         tvHeading = findViewById(R.id.tv_heading);
         tvCoord = findViewById(R.id.tv_coord);
+        tvTeleSvc = findViewById(R.id.tv_tele_svc);
         btnTakeoff = findViewById(R.id.btn_takeoff);
         tvNavWp = findViewById(R.id.tv_nav_wp);
         etNavHeight = findViewById(R.id.et_nav_height);
@@ -1769,6 +1772,16 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         applyService(btnSvcCollect, tvSvcCollectState, serviceRunning.get(RobotConfig.UNIT_COLLECT));
         applyService(btnSvcVideo, tvSvcVideoState, serviceRunning.get(RobotConfig.UNIT_VIDEO));
         applyService(btnSvcLocate, tvSvcLocateState, serviceRunning.get(RobotConfig.UNIT_LOCATE));
+        refreshTeleServiceStatus();
+    }
+
+    /** 遥测面板底部展示建图服务（build_map_drone）与导航服务（ego_planner）启动/关闭状态 */
+    private void refreshTeleServiceStatus() {
+        if (tvTeleSvc == null) return;
+        boolean buildRunning = Boolean.TRUE.equals(serviceRunning.get(RobotConfig.UNIT_COLLECT));
+        boolean egoRunning = Boolean.TRUE.equals(serviceRunning.get("ego_planner"));
+        tvTeleSvc.setText("建图服务: " + (buildRunning ? "启动" : "关闭")
+                + " · 导航服务: " + (egoRunning ? "启动" : "关闭"));
     }
 
     private void applyService(View button, TextView state, Boolean running) {

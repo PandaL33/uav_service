@@ -633,6 +633,15 @@
             android:textColor="#FFFFFF"
             android:textSize="14sp" />
 
+        <TextView
+            android:id="@+id/tv_tele_svc"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:text="建图服务: 关闭 · 导航服务: 关闭"
+            android:textColor="#98A2B3"
+            android:textSize="12.5sp" />
+
     </LinearLayout>
 
     <!-- 飞行控制浮层 -->
