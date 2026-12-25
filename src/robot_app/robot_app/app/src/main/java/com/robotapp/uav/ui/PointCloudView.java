@@ -90,6 +90,15 @@ public class PointCloudView extends View {
     /** 高度裁剪：启用后只绘制 [clipLo, clipHi] 内点云，并按该区间重新归一化高度渐变色 */
     private boolean zClip;
     private float clipLo, clipHi;
+    /** 设备位姿/TF/视角：0=全图俯视 1=跟随设备 2=机头朝上 */
+    private boolean showTf = true;
+    private int viewMode = 0;
+    private boolean deviceValid;
+    private float deviceX, deviceY, deviceHeading;
+    private String deviceLabel = "Uav";
+    private final Paint tfPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint tfText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint devPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public PointCloudView(Context context) {
         super(context);
@@ -251,6 +260,46 @@ public class PointCloudView extends View {
     }
 
     public boolean hasCloudData() { return cloudXyz != null; }
+
+    /** 设备位姿（SLAM ENU 米坐标与航向罗盘角度，0°=北），用于 TF 与跟随视角 */
+    public void setDevicePositionMeters(float x, float y, float headingDeg, String label) {
+        if (Float.isNaN(x) || Float.isNaN(y)) {
+            deviceValid = false;
+        } else {
+            deviceX = x;
+            deviceY = y;
+            deviceHeading = headingDeg;
+            deviceValid = true;
+            deviceLabel = label != null ? label : "Uav";
+        }
+        invalidate();
+    }
+
+    public void setShowTf(boolean on) {
+        showTf = on;
+        invalidate();
+    }
+
+    public boolean isShowTf() { return showTf; }
+
+    public void setViewMode(int mode) {
+        viewMode = ((mode % 3) + 3) % 3;
+        invalidate();
+    }
+
+    public int getViewMode() { return viewMode; }
+
+    private float centerWorldX() {
+        return (viewMode != 0 && deviceValid) ? deviceX : 0f;
+    }
+
+    private float centerWorldY() {
+        return (viewMode != 0 && deviceValid) ? deviceY : 0f;
+    }
+
+    private float effectiveYaw() {
+        return (viewMode == 2 && deviceValid) ? yawDeg + deviceHeading : yawDeg;
+    }
     public float getZMin() { return cloudZMin; }
     public float getZMax() { return cloudZMax; }
     public boolean isZClipActive() { return zClip; }
@@ -419,12 +468,14 @@ public class PointCloudView extends View {
         if (needFit) computeFit();
         float scale = baseScale * zoom;
         if (scale <= 0f) return false;
-        float cosYaw = (float) Math.cos(Math.toRadians(yawDeg));
-        float sinYaw = (float) Math.sin(Math.toRadians(yawDeg));
+        float effYaw = effectiveYaw();
+        float cosYaw = (float) Math.cos(Math.toRadians(effYaw));
+        float sinYaw = (float) Math.sin(Math.toRadians(effYaw));
         float cosPitch = (float) Math.cos(Math.toRadians(pitchDeg));
         float sinPitch = (float) Math.sin(Math.toRadians(pitchDeg));
-        float rx = cosYaw * wx - sinYaw * wy;
-        float ry = sinYaw * wx + cosYaw * wy;
+        float dx = wx - centerWorldX(), dy = wy - centerWorldY();
+        float rx = cosYaw * dx - sinYaw * dy;
+        float ry = sinYaw * dx + cosYaw * dy;
         out[0] = viewWidth / 2f + rx * scale;
         out[1] = viewHeight / 2f - (ry * sinPitch + wz * cosPitch) * scale;
         return true;
@@ -438,14 +489,15 @@ public class PointCloudView extends View {
         if (scale <= 0f) return null;
         float u = (sx - viewWidth / 2f) / scale;
         float v = (sy - viewHeight / 2f) / scale;
-        float cosYaw = (float) Math.cos(Math.toRadians(yawDeg));
-        float sinYaw = (float) Math.sin(Math.toRadians(yawDeg));
+        float effYaw = effectiveYaw();
+        float cosYaw = (float) Math.cos(Math.toRadians(effYaw));
+        float sinYaw = (float) Math.sin(Math.toRadians(effYaw));
         float sinPitch = (float) Math.sin(Math.toRadians(pitchDeg));
         if (sinPitch < 0.05f) sinPitch = 0.05f;
         float rx = u;
         float ry = -v / sinPitch;
-        float x0 = cosYaw * rx + sinYaw * ry;
-        float y0 = -sinYaw * rx + cosYaw * ry;
+        float x0 = cosYaw * rx + sinYaw * ry + centerWorldX();
+        float y0 = -sinYaw * rx + cosYaw * ry + centerWorldY();
         return new float[]{x0, y0};
     }
 
@@ -519,17 +571,19 @@ public class PointCloudView extends View {
     private void drawCloud(Canvas canvas) {
         if (cloudN == 0) return;
         if (needFit) computeFit();
-        float cosYaw = (float) Math.cos(Math.toRadians(yawDeg));
-        float sinYaw = (float) Math.sin(Math.toRadians(yawDeg));
+        float effYaw = effectiveYaw();
+        float cosYaw = (float) Math.cos(Math.toRadians(effYaw));
+        float sinYaw = (float) Math.sin(Math.toRadians(effYaw));
         float cosPitch = (float) Math.cos(Math.toRadians(pitchDeg));
         float sinPitch = (float) Math.sin(Math.toRadians(pitchDeg));
         float scale = baseScale * zoom;
         float cx = viewWidth / 2f;
         float cy = viewHeight / 2f;
+        float cwx = centerWorldX(), cwy = centerWorldY();
         float dotR = dp(2.5f);
         for (int i = 0; i < cloudN; i++) {
-            float x = cloudPts[i * 3];
-            float y = cloudPts[i * 3 + 1];
+            float x = cloudPts[i * 3] - cwx;
+            float y = cloudPts[i * 3 + 1] - cwy;
             float z = cloudPts[i * 3 + 2];
             // 绕世界 Z 轴偏航（yaw）
             float rx = x * cosYaw - y * sinYaw;
@@ -540,16 +594,86 @@ public class PointCloudView extends View {
             dotPaint.setColor(cloudColors[i]);
             canvas.drawCircle(sx, sy, dotR, dotPaint);
         }
-        // 原点标注：(0,0,0) 固定投影在屏幕中心，旋转/缩放不动
+        // 原点标注：(0,0,0) 固定投影，旋转/缩放不动
         drawWaypoints(canvas);
-        originPaint.setStrokeWidth(dp(1.5f));
-        canvas.drawLine(cx - dp(10), cy, cx + dp(10), cy, originPaint);
-        canvas.drawLine(cx, cy - dp(10), cx, cy + dp(10), originPaint);
-        originPaint.setStyle(Paint.Style.FILL);
-        canvas.drawCircle(cx, cy, dp(4), originPaint);
-        originPaint.setTextSize(dp(11));
-        canvas.drawText("原点 (0,0,0)", cx + dp(12), cy - dp(10), originPaint);
-        originPaint.setStyle(Paint.Style.FILL_AND_STROKE);
+        drawTfAndDevice(canvas);
+        float[] o = new float[2];
+        boolean originVisible = worldToScreen(0f, 0f, 0f, o);
+        if (originVisible) {
+            originPaint.setStrokeWidth(dp(1.5f));
+            canvas.drawLine(o[0] - dp(10), o[1], o[0] + dp(10), o[1], originPaint);
+            canvas.drawLine(o[0], o[1] - dp(10), o[0], o[1] + dp(10), originPaint);
+            originPaint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(o[0], o[1], dp(4), originPaint);
+            originPaint.setTextSize(dp(11));
+            canvas.drawText("原点 (0,0,0)", o[0] + dp(12), o[1] - dp(10), originPaint);
+            originPaint.setStyle(Paint.Style.FILL_AND_STROKE);
+        }
+    }
+
+    /** 设备标记与 TF 坐标轴：X 前(红)/Y 左(绿) 及朝向三角 */
+    private void drawTfAndDevice(Canvas canvas) {
+        if (!deviceValid) return;
+        float[] pos = new float[2];
+        if (!worldToScreen(deviceX, deviceY, 0f, pos)) return;
+        float sx = pos[0], sy = pos[1];
+        float d = dp(1f);
+        // 朝向：世界 heading 投影到屏幕
+        float rad = (float) Math.toRadians(deviceHeading);
+        float fxw = (float) Math.cos(rad), fyw = (float) Math.sin(rad);
+        float lxw = -fyw, lyw = fxw;
+        float[] f1 = new float[2], l1 = new float[2];
+        if (showTf) {
+            float len = dp(48f);
+            if (worldToScreen(deviceX + fxw, deviceY + fyw, 0f, f1)) {
+                float dx = f1[0] - sx, dy = f1[1] - sy;
+                float n = (float) Math.hypot(dx, dy);
+                if (n > 1e-4f) { dx /= n; dy /= n; }
+                tfPaint.setStrokeWidth(dp(2.5f));
+                tfPaint.setColor(0xFFEF4444);
+                canvas.drawLine(sx, sy, sx + dx * len, sy + dy * len, tfPaint);
+                tfText.setColor(0xFFF87171);
+                tfText.setTextSize(dp(12f));
+                canvas.drawText("X", sx + dx * (len + dp(8f)), sy + dy * (len + dp(8f)), tfText);
+            }
+            if (worldToScreen(deviceX + lxw, deviceY + lyw, 0f, l1)) {
+                float dx = l1[0] - sx, dy = l1[1] - sy;
+                float n = (float) Math.hypot(dx, dy);
+                if (n > 1e-4f) { dx /= n; dy /= n; }
+                tfPaint.setStrokeWidth(dp(2.5f));
+                tfPaint.setColor(0xFF22C55E);
+                canvas.drawLine(sx, sy, sx + dx * len * 0.8f, sy + dy * len * 0.8f, tfPaint);
+                tfText.setColor(0xFF4ADE80);
+                tfText.setTextSize(dp(12f));
+                canvas.drawText("Y", sx + dx * (len * 0.8f + dp(8f)),
+                        sy + dy * (len * 0.8f + dp(8f)), tfText);
+            }
+        }
+        // 设备三角标记（指向机头）
+        float[] tip = new float[2];
+        float angle = (float) Math.toDegrees(Math.atan2(fyw, fxw)) + 90f;
+        if (worldToScreen(deviceX + fxw, deviceY + fyw, 0f, tip)) {
+            angle = (float) Math.toDegrees(Math.atan2(tip[1] - sy, tip[0] - sx)) + 90f;
+        }
+        canvas.save();
+        canvas.rotate(angle, sx, sy);
+        android.graphics.Path p = new android.graphics.Path();
+        p.moveTo(sx, sy - 14f * d);
+        p.lineTo(sx - 8f * d, sy + 10f * d);
+        p.lineTo(sx + 8f * d, sy + 10f * d);
+        p.close();
+        devPaint.setStyle(Paint.Style.FILL);
+        devPaint.setColor(0xFF22C55E);
+        canvas.drawPath(p, devPaint);
+        devPaint.setStyle(Paint.Style.STROKE);
+        devPaint.setStrokeWidth(1.5f * d);
+        devPaint.setColor(0xFFFFFFFF);
+        canvas.drawPath(p, devPaint);
+        canvas.restore();
+        devPaint.setStyle(Paint.Style.FILL);
+        devPaint.setColor(0xFFE0F2FE);
+        devPaint.setTextSize(dp(12f));
+        canvas.drawText(deviceLabel, sx + 12f * d, sy + 6f * d, devPaint);
     }
 
     @Override

@@ -336,6 +336,18 @@
             android:background="#101828" />
     </LinearLayout>
 
+    <!-- 地图/实时点云页左下角视频小窗（视频页小窗的镜像） -->
+    <FrameLayout
+        android:id="@+id/video_mini_box"
+        android:layout_width="345dp"
+        android:layout_height="200dp"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="15dp"
+        android:layout_marginBottom="15dp"
+        android:background="#101828"
+        android:clickable="true"
+        android:visibility="gone" />
+
     <!-- 遥测浮层（右下角） -->
     <LinearLayout
         android:id="@+id/panel_tele"
