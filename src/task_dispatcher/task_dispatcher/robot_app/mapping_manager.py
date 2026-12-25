@@ -49,14 +49,16 @@ class MappingManager:
         self.is_executing = False
         self.current_task_id = None
         self._stop_requested = False
+        self._stop_should_save = True
 
     # ------------------------------------------------------------ 状态
     def is_running(self) -> bool:
         with self._lock:
             return self.is_executing
 
-    def stop(self, task_id: str = None):
-        """中止建图（停止采集服务并复位状态）。"""
+    def stop(self, task_id: str = None, save: bool = True):
+        """结束/中止建图：save=True（App 点终止）按完成处理并保存有名称的地图；
+        save=False（急停/服务退出）直接中止不保存。"""
         with self._lock:
             if not self.is_executing:
                 if task_id:
@@ -64,7 +66,8 @@ class MappingManager:
                 return None
             task_id = task_id or self.current_task_id
             self._stop_requested = True
-        logger.warning(f'建图任务 {task_id} 已请求中止')
+            self._stop_should_save = save
+        logger.warning(f'建图任务 {task_id} 已请求{"结束并保存" if save else "中止"}')
         return task_id
 
     # ------------------------------------------------------------ 入口
@@ -78,6 +81,7 @@ class MappingManager:
             self.current_task_id = task_id
             self.map_name = (map_name or '').strip() or None
             self._stop_requested = False
+            self._stop_should_save = True
             try:
                 get_store().mark_executing(task_id)
             except Exception as e:
@@ -88,61 +92,62 @@ class MappingManager:
     # ------------------------------------------------------------ 执行体
     def _run(self, task_id: str):
         try:
-            self.events.publish(task_id, TaskEvent.STARTED, message='建图任务已开始，等待起飞')
+            self.events.publish(task_id, TaskEvent.STARTED,
+                                message='建图任务已开始（可手持或飞行采集，完成后点击终止）')
 
             # 1. 启动点云采集服务
             logger.info('启动build_map_drone.service服务...')
             subprocess.run(['sudo', 'systemctl', 'start', UNIT_BUILD_MAP], timeout=30)
             logger.info('启动build_map_drone.service服务操作完成')
             time.sleep(BUILD_MAP_START_DELAY)
-
-            # 2. 等待人工遥控解锁起飞
-            logger.info('等待无人机解锁并起飞...')
-            wait_start = time.time()
-            last_log = wait_start
-            while not self._stop_requested:
-                takeoff_time, arming_state = \
-                    self.telemetry.get_takeoff_time_and_arming_state()
-                if takeoff_time > 0 and arming_state == 2:
-                    break
-                if time.time() - last_log >= 10.0:
-                    logger.info(f'等待无人机解锁并起飞（已等待 {int(time.time() - wait_start)}s，'
-                                f'arming={arming_state}，起飞标记={int(takeoff_time)}）')
-                    last_log = time.time()
-                time.sleep(1.0)
-            if self._stop_requested:
-                self._abort_cleanup(task_id, '建图任务已被中止（起飞前）')
-                return
-            logger.info('检测到无人机已起飞，进入采集阶段')
             self.events.publish(task_id, TaskEvent.IN_PROGRESS,
-                                message='飞行采集中，完成后请降落')
+                                message='采集中，完成后请点击终止保存')
 
-            # 3. 等待人工降落（arming=1 且 takeoff_time 归零）
-            logger.info('等待无人机降落...')
+            # 2. 建图不要求起飞：手持或飞行采集均可，点终止或飞行降落后结束
+            logger.info('建图采集中（不要求起飞，可手持建图；等待终止或降落）...')
             wait_start = time.time()
             last_log = wait_start
+            took_off = False
             while not self._stop_requested:
                 takeoff_time, arming_state = \
                     self.telemetry.get_takeoff_time_and_arming_state()
-                if takeoff_time == 0 and arming_state == 1:
+                if takeoff_time > 0:
+                    took_off = True
+                # 仅当检测到本轮确实起飞过，再以“已降落”作为自动结束条件
+                if took_off and takeoff_time == 0 and arming_state == 1:
+                    logger.info('检测到无人机已降落，结束采集')
                     break
                 if time.time() - last_log >= 10.0:
-                    logger.info(f'等待无人机降落（已等待 {int(time.time() - wait_start)}s，'
-                                f'arming={arming_state}，起飞标记={int(takeoff_time)}）')
+                    logger.info(f'建图采集中（已持续 {int(time.time() - wait_start)}s，'
+                                f'arming={arming_state}，起飞标记={int(takeoff_time)}，'
+                                f'点击终止即保存）')
                     last_log = time.time()
                 time.sleep(1.0)
-            if self._stop_requested:
-                self._abort_cleanup(task_id, '建图任务已被中止（飞行中）')
-                return
-            logger.info('无人机已经降落，开始处理点云')
 
-            # 4. 调 /map_save 保存点云（停止采集服务前先落盘）
+            def stop_collect_service():
+                logger.info('停止build_map_drone.service服务...')
+                subprocess.Popen(['sudo', 'systemctl', 'stop', UNIT_BUILD_MAP])
+                logger.info('停止build_map_drone.service服务操作完成')
+
+            # 急停/服务退出等非用户终止：直接中止，不保存
+            if self._stop_requested and not self._stop_should_save:
+                self._abort_cleanup(task_id, '建图任务已中止')
+                return
+
+            # 未填写地图名称：当做测试，不落盘、不归档、不发布到地图管理
+            if not self.map_name:
+                logger.info(f'建图任务 {task_id} 未填写地图名称，按测试处理（不保存）')
+                stop_collect_service()
+                self.events.publish(task_id, TaskEvent.COMPLETED, progress=100,
+                                    message='建图测试完成（未填写地图名称，不保存地图）',
+                                    pointCount=0)
+                return
+
+            # 3. 调 /map_save 保存点云（停止采集服务前先落盘）
             saved = self._call_map_save()
 
-            # 5. 停止采集服务
-            logger.info('停止build_map_drone.service服务...')
-            subprocess.Popen(['sudo', 'systemctl', 'stop', UNIT_BUILD_MAP])
-            logger.info('停止build_map_drone.service服务操作完成')
+            # 4. 停止采集服务
+            stop_collect_service()
 
             if not saved:
                 self.events.publish(task_id, TaskEvent.ABORTED,

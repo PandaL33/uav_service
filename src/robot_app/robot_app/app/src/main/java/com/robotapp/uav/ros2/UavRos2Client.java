@@ -86,9 +86,13 @@ public interface UavRos2Client {
         sendUavCommand("PCD_REFRESH");
     }
 
-    /** 打开详情页「已采点云」页签时请求机载发布最近一帧已采点云（CLOUD:GET，分块回传 /robot_app/grid_pcd） */
+    /** 打开详情页「已采点云」页签时请求机载发布最近一帧已采点云（兼容旧链路） */
     default void requestGridPcd() {
         callRobotCommand("CLOUD:GET", null);
+    }
+
+    /** 清空 App 本地累积的实时点云（建图开始/结束轮次切换时调用） */
+    default void clearRawCloud() {
     }
 
     /** 点云详情：请求机载下发归档点云文件（CLOUD:FILE:GET，1.5m 体素降采样分块回传 /robot_app/cloud_file） */

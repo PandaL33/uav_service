@@ -10,6 +10,8 @@ import com.robotapp.uav.model.Telemetry;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -106,12 +108,44 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
     private int pcdTotal, pcdChunkPts, pcdChunks, pcdReceived;
     private boolean[] pcdDone;
 
-    // /robot_app/grid_pcd 已采点云拼装状态（协议与 pcd_map 一致，CLOUD:GET 按需请求）
+    // /robot_app/grid_pcd 已采点云拼装状态（旧链路兼容，CLOUD:GET 按需请求）
     private float[] gridBuf;
     private int gridTotal, gridChunkPts, gridChunks, gridReceived;
     private boolean[] gridDone;
     /** lock guarding grid pcd assembly state (parsed on pcdExecutor thread) */
     private final Object gridLock = new Object();
+
+    // /lio/cloud_world/web_processed 实时点云：App 直订并本地按体素去重累积（增量流，每体素只发一次）
+    private static final float RAW_VOXEL_CELL = 0.10f;
+    private static final int RAW_MAX_POINTS = 240000;
+    private static final long RAW_NOTIFY_INTERVAL_MS = 250;
+    private final Object rawLock = new Object();
+    private float[] rawAccum = new float[3 * 4096];
+    private int rawAccumCount;
+    private final HashSet<Long> rawVoxels = new HashSet<>();
+    private boolean rawNotifyScheduled;
+    private long lastRawNotifyMs;
+    private final Runnable rawNotifyTask = new Runnable() {
+        @Override
+        public void run() {
+            long now = System.currentTimeMillis();
+            long wait = RAW_NOTIFY_INTERVAL_MS - (now - lastRawNotifyMs);
+            if (lastRawNotifyMs > 0 && wait > 0) {
+                main.postDelayed(this, wait);
+                return;
+            }
+            lastRawNotifyMs = now;
+            float[] copy;
+            int count;
+            synchronized (rawLock) {
+                rawNotifyScheduled = false;
+                count = rawAccumCount;
+                copy = Arrays.copyOf(rawAccum, count * 3);
+            }
+            Listener l = listener;
+            if (l != null) l.onGridPcdLoaded(copy, count);
+        }
+    };
 
     // /robot_app/cloud_file 点云详情文件拼装状态（协议与 grid_pcd 一致，CLOUD:FILE:GET 按需请求）
     private float[] cloudFileBuf;
@@ -248,6 +282,8 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         send(subscribe(RobotConfig.TOPIC_PCL_POSE, 1, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_PCD_MAP, 128, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_GRID_PCD, 128, "reliable", "volatile"));
+        // 实时点云增量流：与 web_pointcloud_bridge 发布端 QoS(200) RELIABLE VOLATILE 匹配
+        send(subscribe(RobotConfig.TOPIC_RAW_CLOUD, 200, "reliable", "volatile"));
         // 点云详情：归档文件 1.5m 降采样分块下发（RELIABLE + VOLATILE，depth 128 匹配块数）
         send(subscribe(RobotConfig.TOPIC_CLOUD_FILE, 128, "reliable", "volatile"));
         // 地图栅格图：MAP:IMG:<md5> 请求后 base64 单帧下发（RELIABLE + VOLATILE）
@@ -346,6 +382,9 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
                     break;
                 case RobotConfig.TOPIC_GRID_PCD:
                     applyGridPcd(data);
+                    break;
+                case RobotConfig.TOPIC_RAW_CLOUD:
+                    if (msg != null) applyRawCloudPcd(msg);
                     break;
                 case RobotConfig.TOPIC_CLOUD_FILE:
                     applyCloudFile(data);
@@ -538,6 +577,140 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         } catch (Exception e) {
             Log.w(TAG, "pcd_map JSON 解析失败", e);
         }
+    }
+
+    @Override
+    public void clearRawCloud() {
+        synchronized (rawLock) {
+            rawAccumCount = 0;
+            rawVoxels.clear();
+            rawAccum = new float[3 * 4096];
+            rawNotifyScheduled = false;
+        }
+        lastRawNotifyMs = 0;
+        main.removeCallbacks(rawNotifyTask);
+    }
+
+    private void scheduleRawNotify() {
+        synchronized (rawLock) {
+            if (rawNotifyScheduled) return;
+            rawNotifyScheduled = true;
+        }
+        main.post(rawNotifyTask);
+    }
+
+    /** 收到 web_processed 的 PointCloud2 JSON：放 pcdExecutor 解析并按体素增量累积。 */
+    private void applyRawCloudPcd(JSONObject msg) {
+        ExecutorService exec = pcdExecutor;
+        if (exec == null) return;
+        exec.execute(() -> parseRawCloudPcd(msg));
+    }
+
+    private void parseRawCloudPcd(JSONObject msg) {
+        try {
+            JSONArray fields = msg.optJSONArray("fields");
+            Object dataObj = msg.opt("data");
+            if (fields == null || dataObj == null) return;
+            byte[] raw;
+            if (dataObj instanceof String) {
+                String b64 = (String) dataObj;
+                if (b64.isEmpty()) return;
+                raw = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+            } else if (dataObj instanceof JSONArray) {
+                JSONArray arr = (JSONArray) dataObj;
+                raw = new byte[arr.length()];
+                for (int i = 0; i < arr.length(); i++) raw[i] = (byte) arr.optInt(i, 0);
+            } else {
+                return;
+            }
+            int offX = -1, offY = -1, offZ = -1, typeX = 0, typeY = 0, typeZ = 0;
+            for (int i = 0; i < fields.length(); i++) {
+                JSONObject f = fields.optJSONObject(i);
+                if (f == null) continue;
+                String name = f.optString("name", "");
+                int off = f.optInt("offset", -1);
+                int dt = f.optInt("datatype", 0);
+                if ("x".equals(name)) { offX = off; typeX = dt; }
+                else if ("y".equals(name)) { offY = off; typeY = dt; }
+                else if ("z".equals(name)) { offZ = off; typeZ = dt; }
+            }
+            if (offX < 0 || offY < 0 || offZ < 0) return;
+            int pointStep = msg.optInt("point_step", 0);
+            int width = msg.optInt("width", 0);
+            int height = Math.max(msg.optInt("height", 1), 1);
+            if (pointStep <= 0) return;
+            int total = width * height;
+            if (total <= 0) return;
+            boolean big = msg.optBoolean("is_bigendian", false);
+
+            int added = 0;
+            synchronized (rawLock) {
+                for (int i = 0; i < total; i++) {
+                    int base = i * pointStep;
+                    if (base + pointStep > raw.length) break;
+                    float x = readPointField(raw, base + offX, typeX, big);
+                    float y = readPointField(raw, base + offY, typeY, big);
+                    float z = readPointField(raw, base + offZ, typeZ, big);
+                    if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) continue;
+                    if (rawAccumCount >= RAW_MAX_POINTS) break;
+                    long key = voxelKey(x, y, z);
+                    if (!rawVoxels.add(key)) continue;
+                    if ((rawAccumCount + 1) * 3 > rawAccum.length) {
+                        rawAccum = Arrays.copyOf(rawAccum, rawAccum.length * 2);
+                    }
+                    int p = rawAccumCount * 3;
+                    rawAccum[p] = x;
+                    rawAccum[p + 1] = y;
+                    rawAccum[p + 2] = z;
+                    rawAccumCount++;
+                    added++;
+                }
+            }
+            if (added > 0) {
+                logTopic(RobotConfig.TOPIC_RAW_CLOUD,
+                        "accum " + rawAccumCount + " (+" + added + ")");
+                scheduleRawNotify();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "web_processed 点云解析失败", e);
+        }
+    }
+
+    private static long voxelKey(float x, float y, float z) {
+        long ix = (long) Math.floor(x / RAW_VOXEL_CELL) + (1L << 20);
+        long iy = (long) Math.floor(y / RAW_VOXEL_CELL) + (1L << 20);
+        long iz = (long) Math.floor(z / RAW_VOXEL_CELL) + (1L << 20);
+        ix = Math.max(0, Math.min((1L << 21) - 1, ix));
+        iy = Math.max(0, Math.min((1L << 21) - 1, iy));
+        iz = Math.max(0, Math.min((1L << 21) - 1, iz));
+        return (ix << 42) | (iy << 21) | iz;
+    }
+
+    private static float readPointField(byte[] b, int pos, int datatype, boolean bigEndian) {
+        if (pos < 0) return Float.NaN;
+        switch (datatype) {
+            case 7: // FLOAT32
+                if (pos + 4 > b.length) return Float.NaN;
+                return Float.intBitsToFloat(bigEndian ? readInt32BE(b, pos) : readInt32LE(b, pos));
+            case 8: // FLOAT64
+                if (pos + 8 > b.length) return Float.NaN;
+                long lo = readInt32LE(b, bigEndian ? pos + 4 : pos) & 0xFFFFFFFFL;
+                long hi = readInt32LE(b, bigEndian ? pos : pos + 4) & 0xFFFFFFFFL;
+                long bits = bigEndian ? ((lo << 32) | hi) : ((hi << 32) | lo);
+                return (float) Double.longBitsToDouble(bits);
+            default:
+                return Float.NaN;
+        }
+    }
+
+    private static int readInt32LE(byte[] b, int p) {
+        return (b[p] & 0xFF) | ((b[p + 1] & 0xFF) << 8)
+                | ((b[p + 2] & 0xFF) << 16) | ((b[p + 3] & 0xFF) << 24);
+    }
+
+    private static int readInt32BE(byte[] b, int p) {
+        return ((b[p] & 0xFF) << 24) | ((b[p + 1] & 0xFF) << 16)
+                | ((b[p + 2] & 0xFF) << 8) | (b[p + 3] & 0xFF);
     }
 
     private void applyGridPcd(String json) {

@@ -786,11 +786,11 @@ class RobotAppServiceNode(Node):
             if ok:
                 # 新一次采集任务从空缓存开始，避免「已采点云」混入上一次建图的数据
                 self.grid_pcd.clear()
-            return (True, f'建图任务 {task_id} 已开始，等待起飞') if ok else \
+            return (True, f'建图任务 {task_id} 已开始（完成后点击终止保存）') if ok else \
                 (False, '建图任务未受理（已有任务在执行）')
         if sub == 'STOP':
             aborted = self.mapping.stop()
-            return (True, f'已停止建图任务 {aborted}') if aborted else \
+            return (True, f'已结束建图任务 {aborted}，正在处理并保存') if aborted else \
                 (False, '无在建图任务')
         if sub == 'EXEC':
             # MAP:EXEC:<task_id>：离线执行平台下发的建图任务（任务号与地图信息已存储）
@@ -804,7 +804,7 @@ class RobotAppServiceNode(Node):
             ok = self.mapping.start(rec.get('task_id'), rec.get('map_name'))
             if ok:
                 self.grid_pcd.clear()
-                return True, f"平台建图任务 {rec.get('task_id')} 已开始（离线执行），等待起飞"
+                return True, f"平台建图任务 {rec.get('task_id')} 已开始（离线执行，完成后点击终止保存）"
             return False, '建图任务未受理（已有任务在执行）'
         if sub == 'STATUS':
             return True, '建图任务执行中' if self.mapping.is_running() else '空闲'
@@ -944,7 +944,7 @@ class RobotAppServiceNode(Node):
     def _handle_estop(self):
         self.uav_command_pub.publish(String(data='ESTOP'))
         self.cruise.stop()
-        self.mapping.stop()
+        self.mapping.stop(save=False)
         self.fc.publish_stop_planning()
         self.events.publish('estop', TaskEvent.CANCELED, message='急停触发')
         return True, '已发送急停并终止任务'

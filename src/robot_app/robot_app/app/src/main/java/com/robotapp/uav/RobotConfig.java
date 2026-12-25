@@ -51,8 +51,10 @@ public final class RobotConfig {
     public static final String TOPIC_PCL_POSE = "/robot_app/pcl_pose";
     /** 由 robot_app_service 解析机载 3dmap.pcd 后分块发布的点云数据 */
     public static final String TOPIC_PCD_MAP = "/robot_app/pcd_map";
-    /** 由 robot_app_service 缓存并按需分块发布的已采点云（源自 /grid_map/occupancy_inflate/web_processed） */
+    /** 由 robot_app_service 缓存并按需分块发布的已采点云（兼容旧链路） */
     public static final String TOPIC_GRID_PCD = "/robot_app/grid_pcd";
+    /** 机载实时点云增量流（App 直接订阅 sensor_msgs/PointCloud2，本地体素累积） */
+    public static final String TOPIC_RAW_CLOUD = "/lio/cloud_world/web_processed";
     /** 点云详情：归档点云文件 1.5m 降采样分块下发主题（CLOUD:FILE:GET 按需请求） */
     public static final String TOPIC_CLOUD_FILE = "/robot_app/cloud_file";
     /** 地图栅格图按需下发主题（MAP:IMG:<md5> 触发，base64 单帧 JSON） */

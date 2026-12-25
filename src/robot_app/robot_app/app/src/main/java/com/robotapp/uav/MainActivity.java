@@ -229,7 +229,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (ros2 != null && online && page == PAGE_CONSOLE
                     && (viewMode == VIEW_LIVE
                     || (viewMode == VIEW_CAM && miniType == 2 && !miniCollapsed))) {
-                ros2.requestGridPcd();
+                redrawRealtimeClouds();
             }
             ui.postDelayed(this, EXEC_GRID_REFRESH_MS);
         }
@@ -350,7 +350,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         @Override
         public void run() {
             if (!execGridTimerOn || destroyFlag) return;
-            ros2.requestGridPcd();
+            redrawRealtimeClouds();
             ui.postDelayed(this, EXEC_GRID_REFRESH_MS);
         }
     };
@@ -383,12 +383,14 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private View mapLiveOverlay;
     private PointCloudView mapLiveCloud;
     private TextView mapLiveInfo;
+    private float[] lastLiveCloudXyz;
+    private int lastLiveCloudCount;
     private boolean mapLiveTimerOn;
     private final Runnable mapLiveTick = new Runnable() {
         @Override
         public void run() {
             if (!mapLiveTimerOn || destroyFlag) return;
-            ros2.requestGridPcd();
+            redrawRealtimeClouds();
             ui.postDelayed(this, EXEC_GRID_REFRESH_MS);
         }
     };
@@ -960,7 +962,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         styleSeg(miniTabLive, type == 2);
         if (type == 0 && flyMap != null) flyMap.setLayer(FlyMapView.LAYER_SATELLITE);
         updateVideoLayers();
-        if (type == 2 && ros2 != null && online) ros2.requestGridPcd();
+        if (type == 2 && ros2 != null && online) redrawRealtimeClouds();
     }
 
     /** 小窗放大：将当前小窗内容切到大屏主显示 */
@@ -1143,7 +1145,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 rtsp.start();
             }
         }
-        if (mode == VIEW_LIVE && ros2 != null && online) ros2.requestGridPcd();
+        if (mode == VIEW_LIVE && ros2 != null && online) redrawRealtimeClouds();
         updateVideoLayers();
     }
 
@@ -1177,7 +1179,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                             miniType == 2 && !miniCollapsed ? View.VISIBLE : View.GONE);
                 }
                 if (!miniCollapsed && miniType == 2 && ros2 != null && online) {
-                    ros2.requestGridPcd();
+                    redrawRealtimeClouds();
                 }
             }
         }
@@ -1633,7 +1635,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         btnExecTabLive.setOnClickListener(v -> showExecTab(TAB_LIVE));
         btnExecTabCloud.setOnClickListener(v -> showExecTab(TAB_CLOUD));
         btnExecTabLog.setOnClickListener(v -> showExecTab(TAB_LOG));
-        findViewById(R.id.btn_exec_cloud_refresh).setOnClickListener(v -> ros2.requestGridPcd());
+        findViewById(R.id.btn_exec_cloud_refresh).setOnClickListener(v -> redrawRealtimeClouds());
         btnExecPause.setOnClickListener(v -> toggleExecPause());
         btnExecStop.setOnClickListener(v -> stopExecTask());
         btnExecClose.setOnClickListener(v -> hideExec());
@@ -3022,7 +3024,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         execGridTimerOn = on;
         ui.removeCallbacks(execGridTick);
         if (on) {
-            ros2.requestGridPcd();
+            redrawRealtimeClouds();
             ui.postDelayed(execGridTick, EXEC_GRID_REFRESH_MS);
         }
     }
@@ -3401,7 +3403,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapLiveOverlay.setClickable(true);
         pageMaps.findViewById(R.id.btn_map_live).setOnClickListener(v -> showMapLiveCloud());
         pageMaps.findViewById(R.id.btn_mlive_refresh).setOnClickListener(
-                v -> ros2.requestGridPcd());
+                v -> redrawRealtimeClouds());
 
         // 建图标记航点：直接叠加在实时点云页，点击点云取点；右下角航点管理仅展开按钮面板
         btnMapMark = pageMaps.findViewById(R.id.btn_map_mark);
@@ -3656,7 +3658,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapLiveTimerOn = on;
         ui.removeCallbacks(mapLiveTick);
         if (on) {
-            ros2.requestGridPcd();
+            redrawRealtimeClouds();
             ui.postDelayed(mapLiveTick, EXEC_GRID_REFRESH_MS);
         }
     }
@@ -3972,9 +3974,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (tvMapStatus != null) tvMapStatus.setText("正在停止建图…");
         ros2.callRobotCommand("MAP:STOP", (ok, msg) -> runOnUiThread(() -> {
             if (ok) {
-                setMapBuildActive(false);
-                if (tvMapStatus != null) tvMapStatus.setText("已停止建图任务");
-                toast("已停止建图任务");
+                if (tvMapStatus != null) tvMapStatus.setText("正在结束建图并处理点云…");
+                toast("已结束建图，正在保存…");
             } else {
                 if (tvMapStatus != null) tvMapStatus.setText("停止建图失败：" + msg);
                 toast("停止建图失败：" + msg);
@@ -4001,7 +4002,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             mapBuilding = false;
             if (ok) setMapBuildActive(true);
             if (tvMapStatus != null) {
-                tvMapStatus.setText(ok ? "建图任务已受理，等待起飞…"
+                tvMapStatus.setText(ok ? "建图任务已受理，采集中…"
                         : "建图发起失败：" + msg);
             }
             toast(ok ? "建图任务已发起" : "建图发起失败：" + msg);
@@ -4093,8 +4094,16 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
     }
 
+    /** 用 App 本地累积的实时点云立即重绘各视图（直订 /lio/cloud_world/web_processed，不再向机载轮询） */
+    private void redrawRealtimeClouds() {
+        onGridPcdLoaded(lastLiveCloudXyz, lastLiveCloudCount);
+    }
+
     /** 清空实时点云相关视图缓存（每次建图结束/新开始都从空白开始，不保留上一轮点云） */
     private void clearRealtimePointClouds() {
+        lastLiveCloudXyz = null;
+        lastLiveCloudCount = 0;
+        if (ros2 != null) ros2.clearRawCloud();
         if (mapLiveCloud != null) mapLiveCloud.setCloud(null, 0);
         if (execCloud != null) execCloud.setCloud(null, 0);
         if (consoleLiveCloud != null) consoleLiveCloud.setCloud(null, 0);
@@ -4111,7 +4120,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         switch (event) {
             case "STARTED":
                 setMapBuildActive(true);
-                tvMapStatus.setText("建图任务已开始，等待起飞…");
+                tvMapStatus.setText("建图任务已开始，采集中…（完成后点击终止）");
                 clearRealtimePointClouds();
                 // 新一轮建图开始：清空上一轮遗留标记，避免与上次任务混淆
                 if (!mapMarkPicked.isEmpty()) {
@@ -4126,16 +4135,20 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 tvMapStatus.setText(message == null || message.isEmpty()
                         ? "建图进行中…" : message);
                 break;
-            case "COMPLETED":
+            case "COMPLETED": {
                 setMapBuildActive(false);
-                tvMapStatus.setText("建图完成"
+                boolean testOnly = message != null && message.contains("未填写地图名称");
+                tvMapStatus.setText(testOnly
+                        ? "建图测试完成（未保存地图）"
+                        : "建图完成"
                         + (message == null || message.isEmpty() ? "" : "：" + message));
                 loadMapList();
-                if (!mapMarkPicked.isEmpty()) {
+                if (!testOnly && !mapMarkPicked.isEmpty()) {
                     generateTaskFromMapMarks(false);
                 }
                 clearRealtimePointClouds();
                 break;
+            }
             case "ABORTED":
             case "CANCELED":
             case "REJECTED":
@@ -4544,6 +4557,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     public void onGridPcdLoaded(float[] xyz, int count) {
         runOnUiThread(() -> {
             if (destroyFlag) return;
+            lastLiveCloudXyz = xyz;
+            lastLiveCloudCount = count;
             execCloud.setCloud(xyz, count);
             if (consoleLiveCloud != null) consoleLiveCloud.setCloud(xyz, count);
             if (mapLiveOverlay != null
