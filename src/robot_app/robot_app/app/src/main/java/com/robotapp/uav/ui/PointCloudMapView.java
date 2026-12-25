@@ -73,6 +73,8 @@ public class PointCloudMapView extends View {
     private final Paint devicePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path devicePath = new Path();
     private final Paint dot = new Paint();
+    /** 世界地面 1m 网格（随缩放/旋转投影） */
+    private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint info = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint markText = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -128,6 +130,9 @@ public class PointCloudMapView extends View {
     public PointCloudMapView(Context context, AttributeSet attrs) {
         super(context, attrs);
         dot.setStrokeWidth(2f);
+        gridPaint.setStyle(Paint.Style.STROKE);
+        gridPaint.setStrokeWidth(2f);
+        gridPaint.setColor(0x1AFFFFFF);
         info.setColor(0xFFD0E3FF);
         info.setTextSize(30f);
         info.setShadowLayer(4f, 0f, 0f, 0xCC101828);
@@ -444,6 +449,43 @@ public class PointCloudMapView extends View {
         float xr = wx - centerX, yr = wy - centerY;
         float ry = syaw * xr + cyaw * yr;
         return getHeight() * 0.5f + panY - (ry * sinE + wz * cosE) * scale;
+    }
+
+    /** 世界地面(z=0) 1m 网格：按当前相机投影绘制，随缩放/旋转变化。 */
+    private void drawWorldGrid(Canvas c, float halfW, float halfH) {
+        if (pointCount <= 0 || scale <= 0f || cacheW <= 0 || cacheH <= 0) return;
+        float sE = Math.max(Math.abs(sinE), 0.05f);
+        float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+        float[] xs = {0f, cacheW};
+        float[] ys = {0f, cacheH};
+        for (float sx : xs) {
+            for (float sy : ys) {
+                float rx = (sx - halfW) / scale;
+                float ry = -(sy - halfH) / (scale * sE);
+                float xr = cyaw * rx + syaw * ry;
+                float yr = -syaw * rx + cyaw * ry;
+                float wx = centerX + xr;
+                float wy = centerY + yr;
+                if (wx < minX) minX = wx;
+                if (wx > maxX) maxX = wx;
+                if (wy < minY) minY = wy;
+                if (wy > maxY) maxY = wy;
+            }
+        }
+        if (!(minX < maxX) || !(minY < maxY)) return;
+        // 极端缩小时按整数倍抽稀，正常比例保持 1m 一格
+        final int maxLines = 160;
+        float step = Math.max(1f, Math.max((float) Math.ceil((maxX - minX) / maxLines),
+                (float) Math.ceil((maxY - minY) / maxLines)));
+        float startX = (float) Math.floor(minX / step) * step;
+        for (float x = startX; x <= maxX; x += step) {
+            c.drawLine(projX(x, minY), projY(x, minY, 0f), projX(x, maxY), projY(x, maxY, 0f), gridPaint);
+        }
+        float startY = (float) Math.floor(minY / step) * step;
+        for (float y = startY; y <= maxY; y += step) {
+            c.drawLine(projX(minX, y), projY(minX, y, 0f), projX(maxX, y), projY(maxX, y, 0f), gridPaint);
+        }
     }
 
     private void fitToView() {
@@ -936,6 +978,7 @@ public class PointCloudMapView extends View {
         updateCamera();
         float halfW = cacheW * 0.5f + panX;
         float halfH = cacheH * 0.5f + panY;
+        drawWorldGrid(c, halfW, halfH);
         // 单帧最多绘制约 6 万点，超出按步长抽稀（旋转/缩放保持流畅）
         int stride = (pointCount + 59999) / 60000;
         for (int i = 0; i < pointCount; i += stride) {

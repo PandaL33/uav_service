@@ -118,7 +118,7 @@ public class PointCloudView extends View {
     }
 
     private void init() {
-        gridPaint.setColor(0x33FFFFFF);
+        gridPaint.setColor(0x1AFFFFFF);
         gridPaint.setStrokeWidth(dp(1));
         originPaint.setColor(0xFF22C55E);
         originPaint.setStyle(Paint.Style.FILL_AND_STROKE);
@@ -460,16 +460,18 @@ public class PointCloudView extends View {
         if (dirty) build();
         int w = viewWidth, h = viewHeight;
         if (w <= 0 || h <= 0) return;
+        if (cloudXyz != null) {
+            drawWorldGrid(canvas);
+            drawCloud(canvas);
+            return;
+        }
+        // 无真实点云的缩略图/演示模式仍用屏幕网格
         float step = dp(18);
         for (float gx = 0; gx < w; gx += step) {
             canvas.drawLine(gx, 0, gx, h, gridPaint);
         }
         for (float gy = 0; gy < h; gy += step) {
             canvas.drawLine(0, gy, w, gy, gridPaint);
-        }
-        if (cloudXyz != null) {
-            drawCloud(canvas);
-            return;
         }
         // seed 演示模式：俯视渲染（缩略图无需交互）
         float dotR = dp(2.5f);
@@ -609,6 +611,40 @@ public class PointCloudView extends View {
                         ? String.format(Locale.US, "%s %.0f°", wpLabels[i], yaw)
                         : wpLabels[i];
                 canvas.drawText(text, sx + 13f * d, sy + 6f * d, wpText);
+            }
+        }
+    }
+
+    /** 世界地面(z=0) 1m 网格：随旋转/缩放一起投影，保证一格代表 1 米。 */
+    private void drawWorldGrid(Canvas canvas) {
+        if (viewWidth <= 0 || viewHeight <= 0 || cloudN <= 0) return;
+        float[] c1 = screenToWorldGround(0f, 0f);
+        float[] c2 = screenToWorldGround(viewWidth, 0f);
+        float[] c3 = screenToWorldGround(0f, viewHeight);
+        float[] c4 = screenToWorldGround(viewWidth, viewHeight);
+        if (c1 == null || c2 == null || c3 == null || c4 == null) return;
+        float minX = Math.min(Math.min(c1[0], c2[0]), Math.min(c3[0], c4[0]));
+        float maxX = Math.max(Math.max(c1[0], c2[0]), Math.max(c3[0], c4[0]));
+        float minY = Math.min(Math.min(c1[1], c2[1]), Math.min(c3[1], c4[1]));
+        float maxY = Math.max(Math.max(c1[1], c2[1]), Math.max(c3[1], c4[1]));
+        if (!(minX < maxX) || !(minY < maxY)) return;
+        minX -= 1f; maxX += 1f; minY -= 1f; maxY += 1f;
+        // 极端缩小时按整数倍抽稀，避免绘制上千条线；正常比例仍为 1m 一格
+        final int maxLines = 160;
+        float step = Math.max(1f, Math.max((float) Math.ceil((maxX - minX) / maxLines),
+                (float) Math.ceil((maxY - minY) / maxLines)));
+        float[] a = new float[2];
+        float[] b = new float[2];
+        float startX = (float) Math.floor(minX / step) * step;
+        for (float x = startX; x <= maxX; x += step) {
+            if (worldToScreen(x, minY, 0f, a) && worldToScreen(x, maxY, 0f, b)) {
+                canvas.drawLine(a[0], a[1], b[0], b[1], gridPaint);
+            }
+        }
+        float startY = (float) Math.floor(minY / step) * step;
+        for (float y = startY; y <= maxY; y += step) {
+            if (worldToScreen(minX, y, 0f, a) && worldToScreen(maxX, y, 0f, b)) {
+                canvas.drawLine(a[0], a[1], b[0], b[1], gridPaint);
             }
         }
     }
