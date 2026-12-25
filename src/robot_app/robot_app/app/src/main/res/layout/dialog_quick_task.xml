@@ -156,6 +156,16 @@
                         android:textSize="18sp" />
                 </LinearLayout>
             </ScrollView>
+
+            <TextView
+                android:id="@+id/tv_qt_loc"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingExtra="2dp"
+                android:text="定位: 等待 /pcl_pose"
+                android:textColor="#667085"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <View
@@ -172,38 +182,6 @@
                 android:id="@+id/qt_map"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
-
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="bottom|end"
-                android:layout_margin="12dp"
-                android:background="@drawable/bg_osd"
-                android:orientation="vertical"
-                android:padding="8dp">
-
-                <TextView
-                    android:id="@+id/btn_qt_record"
-                    android:layout_width="wrap_content"
-                    android:layout_height="42dp"
-                    android:background="@drawable/bg_btn_primary"
-                    android:gravity="center"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:text="记录当前位置"
-                    android:textColor="#FFFFFF"
-                    android:textSize="16.5sp" />
-
-                <TextView
-                    android:id="@+id/tv_qt_loc"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:maxWidth="220dp"
-                    android:text="定位: 等待 /pcl_pose"
-                    android:textColor="#D0E3FF"
-                    android:textSize="13sp" />
-            </LinearLayout>
 
             <LinearLayout
                 android:layout_width="wrap_content"
@@ -445,7 +423,7 @@
         </LinearLayout>
         </LinearLayout>
 
-        <!-- 始终占位的弹性间隔：保证取消/仅保存/立即执行固定靠右 -->
+        <!-- 始终占位的弹性间隔：保证取消/仅保存/记录当前位置固定靠右 -->
         <View
             android:layout_width="0dp"
             android:layout_height="1dp"
@@ -477,7 +455,7 @@
             android:textSize="18sp" />
 
         <TextView
-            android:id="@+id/btn_qt_run"
+            android:id="@+id/btn_qt_record"
             android:layout_width="wrap_content"
             android:layout_height="48dp"
             android:layout_marginStart="12dp"
@@ -485,7 +463,7 @@
             android:gravity="center"
             android:paddingStart="24dp"
             android:paddingEnd="24dp"
-            android:text="立即执行"
+            android:text="记录当前位置"
             android:textColor="#FFFFFF"
             android:textSize="18sp" />
     </LinearLayout>

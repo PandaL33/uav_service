@@ -2203,7 +2203,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
 
     /** 现场建任务：左侧点云地图取点（与点云页同一份点云数据）+ 右侧航点明细（X/Y/Z 可编辑），
-     *  支持取消 / 仅保存 / 立即执行。 */
+     *  支持取消 / 仅保存 / 记录当前位置。 */
     private void showQuickTaskDialog() {
         View content = quickOverlay;
 
@@ -2214,7 +2214,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         final TextView btnInc = content.findViewById(R.id.btn_qt_inc);
         final TextView btnCancel = content.findViewById(R.id.btn_qt_cancel);
         final TextView btnSave = content.findViewById(R.id.btn_qt_save);
-        final TextView btnRun = content.findViewById(R.id.btn_qt_run);
         final EditText etHeight = content.findViewById(R.id.et_qt_height);
         final LinearLayout llPoints = content.findViewById(R.id.ll_qt_points);
         final TextView tvEmpty = content.findViewById(R.id.tv_qt_empty);
@@ -2266,9 +2265,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (quickPicked.isEmpty()) quickSelected = -1;
             tvCount.setText(String.valueOf(quickPicked.size()));
             btnSave.setEnabled(has);
-            btnRun.setEnabled(has);
             btnSave.setAlpha(has ? 1f : 0.5f);
-            btnRun.setAlpha(has ? 1f : 0.5f);
             tvEmpty.setVisibility(has ? View.GONE : View.VISIBLE);
             llPoints.removeAllViews();
             int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6,
@@ -2387,23 +2384,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             hideQuickTask();
             saveQuickTaskToService(task);
         });
-        btnRun.setOnClickListener(v -> {
-            if (quickPicked.isEmpty()) {
-                toast("请先在地图上添加至少 1 个航点");
-                return;
-            }
-            float defHeight = quickHeight(etHeight);
-            TaskItem task = createQuickTask(quickPicked, defHeight);
-            hideQuickTask();
-            // 立即执行同样先把任务 JSON 按点云 MD5 落盘（<TASKS_DATA_DIR>/<md5>/task.json）
-            saveQuickTaskToService(task);
-            if (online) {
-                startSelectedTask();
-            } else {
-                toast("设备未连接，任务已保存待执行");
-            }
-        });
-
         quickOverlay.setVisibility(View.VISIBLE);
     }
 
