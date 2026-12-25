@@ -218,8 +218,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     // 视频左下角地图小窗
     private View panelMini;
     private View panelMini2;
-    private FrameLayout mini2Content;
+    private FrameLayout mini2Content, mini2VideoBox;
+    private TextView mini2TabVideo, mini2TabSat, mini2TabCloud, mini2TabLive;
     private TextView mini2Collapse;
+    private FlyMapView miniFlyMap;
+    private PointCloudMapView miniCloudMap;
+    private PointCloudView miniLiveCloud;
+    private int mini2Type = 0;
     private boolean mini2Collapsed;
     private FrameLayout miniContent;
     private TextView miniTabSat, miniTabCloud, miniTabLive, miniCollapse;
@@ -956,8 +961,31 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         panelMini = findViewById(R.id.panel_mini);
         panelMini2 = findViewById(R.id.panel_mini2);
         mini2Content = findViewById(R.id.mini2_content);
+        mini2VideoBox = findViewById(R.id.mini2_video_box);
+        mini2TabVideo = findViewById(R.id.mini2_tab_video);
+        mini2TabSat = findViewById(R.id.mini2_tab_sat);
+        mini2TabCloud = findViewById(R.id.mini2_tab_cloud);
+        mini2TabLive = findViewById(R.id.mini2_tab_live);
         mini2Collapse = findViewById(R.id.mini2_collapse);
+        miniFlyMap = findViewById(R.id.mini_fly_map);
+        miniCloudMap = findViewById(R.id.mini_cloud_map);
+        miniLiveCloud = findViewById(R.id.mini_live_cloud);
+        if (miniFlyMap != null) miniFlyMap.setLayer(FlyMapView.LAYER_SATELLITE);
+        if (miniCloudMap != null) {
+            miniCloudMap.setCompact(true);
+            miniCloudMap.setDeviceMarkColor(0xFF22C55E);
+        }
         TextView mini2Expand = findViewById(R.id.mini2_expand);
+        if (mini2TabVideo != null) {
+            styleSeg(mini2TabVideo, true);
+            styleSeg(mini2TabSat, false);
+            styleSeg(mini2TabCloud, false);
+            styleSeg(mini2TabLive, false);
+            mini2TabVideo.setOnClickListener(v -> selectMini2Type(0));
+            mini2TabSat.setOnClickListener(v -> selectMini2Type(1));
+            mini2TabCloud.setOnClickListener(v -> selectMini2Type(2));
+            mini2TabLive.setOnClickListener(v -> selectMini2Type(3));
+        }
         if (mini2Collapse != null) {
             mini2Collapse.setOnClickListener(v -> {
                 mini2Collapsed = !mini2Collapsed;
@@ -965,7 +993,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             });
             mini2Collapse.setText("▾");
         }
-        if (mini2Expand != null) mini2Expand.setOnClickListener(v -> switchView(VIEW_CAM));
+        if (mini2Expand != null) mini2Expand.setOnClickListener(v -> expandMini2View());
         miniContent = findViewById(R.id.mini_content);
         miniTabSat = findViewById(R.id.mini_tab_sat);
         miniTabCloud = findViewById(R.id.mini_tab_cloud);
@@ -1043,21 +1071,65 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (v == cloudMap) cloudMap.setCompact(false);
     }
 
+    private void selectMini2Type(int type) {
+        mini2Type = type;
+        styleSeg(mini2TabVideo, type == 0);
+        styleSeg(mini2TabSat, type == 1);
+        styleSeg(mini2TabCloud, type == 2);
+        styleSeg(mini2TabLive, type == 3);
+        if (type == 1 && miniFlyMap != null) miniFlyMap.setLayer(FlyMapView.LAYER_SATELLITE);
+        updateMini2Layers();
+        if (type == 3 && ros2 != null && online) redrawRealtimeClouds();
+    }
+
     private void updateMini2Layers() {
         if (mini2Content != null) {
             mini2Content.setVisibility(mini2Collapsed ? View.GONE : View.VISIBLE);
         }
         if (mini2Collapse != null) mini2Collapse.setText(mini2Collapsed ? "▸" : "▾");
-        if (!mini2Collapsed) attachPlayerToMini();
+        boolean video = mini2Type == 0 && !mini2Collapsed;
+        if (mini2VideoBox != null) mini2VideoBox.setVisibility(video ? View.VISIBLE : View.GONE);
+        if (miniFlyMap != null) {
+            miniFlyMap.setVisibility(mini2Type == 1 && !mini2Collapsed ? View.VISIBLE : View.GONE);
+        }
+        if (miniCloudMap != null) {
+            miniCloudMap.setVisibility(mini2Type == 2 && !mini2Collapsed ? View.VISIBLE : View.GONE);
+        }
+        if (miniLiveCloud != null) {
+            miniLiveCloud.setVisibility(mini2Type == 3 && !mini2Collapsed ? View.VISIBLE : View.GONE);
+        }
+        if (video) {
+            attachPlayerToMini();
+        } else if (miniCollapsed && mini2Type == 0) {
+            attachPlayerToMain();
+        }
+        if (mini2Type == 3 && !mini2Collapsed && ros2 != null && online) {
+            redrawRealtimeClouds();
+        }
+    }
+
+    private void expandMini2View() {
+        if (mini2Type == 0) {
+            switchView(VIEW_CAM);
+        } else if (mini2Type == 1) {
+            layerSel = 1;
+            if (flyMap != null) flyMap.setLayer(layerSel);
+            switchView(VIEW_MAP);
+        } else if (mini2Type == 2) {
+            layerSel = 0;
+            switchView(VIEW_MAP);
+        } else {
+            switchView(VIEW_LIVE);
+        }
     }
 
     /** 把 RTSP 播放器挂到地图/实时点云页左下角小窗 */
     private void attachPlayerToMini() {
-        if (playerView == null || mini2Content == null) return;
-        if (playerView.getParent() == mini2Content) return;
+        if (playerView == null || mini2VideoBox == null) return;
+        if (playerView.getParent() == mini2VideoBox) return;
         ViewParent p = playerView.getParent();
         if (p instanceof ViewGroup) ((ViewGroup) p).removeView(playerView);
-        mini2Content.addView(playerView, new FrameLayout.LayoutParams(
+        mini2VideoBox.addView(playerView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
@@ -1276,7 +1348,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             panelMini2.setVisibility(showMini2 ? View.VISIBLE : View.GONE);
             if (showMini2) {
                 updateMini2Layers();
-                if (mini2Collapsed) attachPlayerToMain();
             } else if (cam) {
                 attachPlayerToMain();
             }
@@ -1470,6 +1541,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             labels[i] = flyMap.waypointLabel(i);
         }
         cloudMap.setWaypoints(xs, ys, labels);
+        if (miniCloudMap != null) miniCloudMap.setWaypoints(xs, ys, labels);
     }
 
     /** 控制台点云地图叠加当前执行任务的任务点与连线（任务结束/终止后恢复已标注航点） */
@@ -1494,6 +1566,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             labels[i] = p.name;
         }
         cloudMap.setWaypoints(xs, ys, labels, heads, zs);
+        if (miniCloudMap != null) miniCloudMap.setWaypoints(xs, ys, labels, heads, zs);
     }
     private Telemetry latestTelemetry;
     private void setupCollapse(final TextView toggle, final View panel, final String name) {
@@ -3679,6 +3752,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         if (mapLiveCloud != null) mapLiveCloud.setWaypoints(xs, ys, labels, zs, yaws);
         if (consoleLiveCloud != null) consoleLiveCloud.setWaypoints(xs, ys, labels, zs, yaws);
+        if (miniLiveCloud != null) miniLiveCloud.setWaypoints(xs, ys, labels, zs, yaws);
     }
 
     private void refreshMapMarkInfo() {
@@ -4263,6 +4337,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (mapLiveCloud != null) mapLiveCloud.setCloud(null, 0);
         if (execCloud != null) execCloud.setCloud(null, 0);
         if (consoleLiveCloud != null) consoleLiveCloud.setCloud(null, 0);
+        if (miniLiveCloud != null) miniLiveCloud.setCloud(null, 0);
         if (mapLiveInfo != null && mapLiveOverlay != null
                 && mapLiveOverlay.getVisibility() == View.VISIBLE) {
             mapLiveInfo.setText("暂无数据");
@@ -4440,10 +4515,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
             execMap.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
             cloudMap.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
+            if (miniCloudMap != null) miniCloudMap.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
             if (consoleLiveCloud != null) {
                 consoleLiveCloud.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
             }
+            if (miniLiveCloud != null) miniLiveCloud.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
             if (flyMap != null) flyMap.setDevicePosition(t.mapX, t.mapY, t.heading, "Uav");
+            if (miniFlyMap != null) miniFlyMap.setDevicePosition(t.mapX, t.mapY, t.heading, "Uav");
             if (!Float.isNaN(t.posX) && !Float.isNaN(t.posY)) {
                 appendFlightTrail(t.posX, t.posY);
             }
@@ -4517,6 +4595,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         lastPcdCloud = count > 0 ? xyz : null;
         lastPcdCount = count;
         cloudMap.setCloud(xyz, count);
+        if (miniCloudMap != null) miniCloudMap.setCloud(xyz, count);
         if (!execMapTaskMapActive) execMap.setCloud(xyz, count);
         if (quickTaskMap != null) quickTaskMap.setCloud(xyz, count);
         syncMapZClipToOthers();
@@ -4527,6 +4606,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         lastPcdCloud = null;
         lastPcdCount = 0;
         cloudMap.setCloud(null, 0);
+        if (miniCloudMap != null) miniCloudMap.setCloud(null, 0);
         if (!execMapTaskMapActive) execMap.setCloud(null, 0);
         if (quickTaskMap != null) quickTaskMap.setCloud(null, 0);
         syncMapZClipToOthers();
@@ -4719,6 +4799,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             lastLiveCloudCount = count;
             execCloud.setCloud(xyz, count);
             if (consoleLiveCloud != null) consoleLiveCloud.setCloud(xyz, count);
+            if (miniLiveCloud != null) miniLiveCloud.setCloud(xyz, count);
             if (consoleLiveCloud != null && count > 0) {
                 syncCloudZToLive();
                 syncMapWpWaypoints();

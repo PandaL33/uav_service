@@ -356,17 +356,62 @@
             android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/mini2_label"
+                android:id="@+id/mini2_tab_video"
                 android:layout_width="0dp"
                 android:layout_height="30dp"
                 android:layout_weight="1"
                 android:autoSizeMaxTextSize="13.5sp"
-                android:autoSizeMinTextSize="9sp"
+                android:autoSizeMinTextSize="8.5sp"
                 android:autoSizeTextType="uniform"
                 android:background="@drawable/bg_segm"
                 android:gravity="center"
                 android:maxLines="1"
-                android:text="视频画面"
+                android:text="画面"
+                android:textColor="#FFFFFF" />
+
+            <TextView
+                android:id="@+id/mini2_tab_sat"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:autoSizeMaxTextSize="13.5sp"
+                android:autoSizeMinTextSize="8.5sp"
+                android:autoSizeTextType="uniform"
+                android:background="@drawable/bg_segm"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="卫星"
+                android:textColor="#FFFFFF" />
+
+            <TextView
+                android:id="@+id/mini2_tab_cloud"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:autoSizeMaxTextSize="13.5sp"
+                android:autoSizeMinTextSize="8.5sp"
+                android:autoSizeTextType="uniform"
+                android:background="@drawable/bg_segm"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="点云"
+                android:textColor="#FFFFFF" />
+
+            <TextView
+                android:id="@+id/mini2_tab_live"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:autoSizeMaxTextSize="13.5sp"
+                android:autoSizeMinTextSize="8.5sp"
+                android:autoSizeTextType="uniform"
+                android:background="@drawable/bg_segm"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="实时点云"
                 android:textColor="#FFFFFF" />
 
             <TextView
@@ -397,7 +442,31 @@
             android:layout_width="match_parent"
             android:layout_height="200dp"
             android:layout_marginTop="4dp"
-            android:background="#101828" />
+            android:background="#101828">
+
+            <FrameLayout
+                android:id="@+id/mini2_video_box"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <com.robotapp.uav.ui.FlyMapView
+                android:id="@+id/mini_fly_map"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <com.robotapp.uav.ui.PointCloudMapView
+                android:id="@+id/mini_cloud_map"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <com.robotapp.uav.ui.PointCloudView
+                android:id="@+id/mini_live_cloud"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+        </FrameLayout>
     </LinearLayout>
 
     <!-- 遥测浮层（右下角） -->
