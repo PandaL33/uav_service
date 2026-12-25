@@ -282,8 +282,10 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         send(subscribe(RobotConfig.TOPIC_PCL_POSE, 1, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_PCD_MAP, 128, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_GRID_PCD, 128, "reliable", "volatile"));
-        // 实时点云增量流：与 web_pointcloud_bridge 发布端 QoS(200) RELIABLE VOLATILE 匹配
-        send(subscribe(RobotConfig.TOPIC_RAW_CLOUD, 200, "reliable", "volatile"));
+        // 实时点云增量流：与 web_pointcloud_bridge 发布端 QoS(200) RELIABLE VOLATILE 匹配；
+        // 必须显式指定 PointCloud2 类型，否则 rosbridge 自动探测不到默认按 std_msgs/String 订阅失败
+        send(subscribe(RobotConfig.TOPIC_RAW_CLOUD, "sensor_msgs/msg/PointCloud2",
+                200, "reliable", "volatile"));
         // 点云详情：归档文件 1.5m 降采样分块下发（RELIABLE + VOLATILE，depth 128 匹配块数）
         send(subscribe(RobotConfig.TOPIC_CLOUD_FILE, 128, "reliable", "volatile"));
         // 地图栅格图：MAP:IMG:<md5> 请求后 base64 单帧下发（RELIABLE + VOLATILE）
@@ -313,11 +315,16 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
     }
 
     private JSONObject subscribe(String topic, int depth, String reliability, String durability) {
+        return subscribe(topic, "std_msgs/String", depth, reliability, durability);
+    }
+
+    private JSONObject subscribe(String topic, String type, int depth,
+                                 String reliability, String durability) {
         JSONObject o = new JSONObject();
         try {
             o.put("op", "subscribe");
             o.put("topic", topic);
-            o.put("type", "std_msgs/String");
+            o.put("type", (type == null || type.isEmpty()) ? "std_msgs/String" : type);
             JSONObject qos = new JSONObject();
             qos.put("reliability", reliability);
             qos.put("durability", durability);
