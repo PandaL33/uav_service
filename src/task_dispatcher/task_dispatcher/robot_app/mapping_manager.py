@@ -127,9 +127,8 @@ class MappingManager:
 
             def stop_collect_service(wait=False):
                 logger.info('停止build_map_drone.service服务...')
+                # ExecStop 不再自动 /map_save，仅做收尾与终止节点；需要保存时由本流程显式调用
                 if wait:
-                    # systemd stop 会同步等待 ExecStop 里的 /map_save 与收尾脚本完成；
-                    # 必须等它结束再读 test.pcd，否则会与 ExecStop 的再次写盘竞争读到空文件
                     try:
                         subprocess.run(['sudo', 'systemctl', 'stop', UNIT_BUILD_MAP],
                                        timeout=90)
@@ -157,18 +156,24 @@ class MappingManager:
                                     pointCount=0)
                 return
 
-            # 3. 调 /map_save 保存点云（停止采集服务前先落盘）
+            # 3. 显式调用 /map_save 保存点云（此时采集服务仍在运行；先删旧文件避免误判旧数据）
+            try:
+                if os.path.exists(MAP_PCD_RAW_PATH):
+                    os.remove(MAP_PCD_RAW_PATH)
+            except OSError as e:
+                logger.warning(f'清理旧原始点云失败: {e}')
             saved = self._call_map_save()
-
-            # 4. 同步停止采集服务（ExecStop 会再次 /map_save 并等待写盘完成）
-            stop_collect_service(wait=True)
-
             if not saved:
+                stop_collect_service(wait=True)
                 self.events.publish(task_id, TaskEvent.ABORTED,
                                     message='点云保存失败（/map_save 不可用或超时）')
                 return
+            # 等待 /map_save 把 test.pcd 完整写盘后，再停止采集服务
             if not self._wait_pcd_ready(MAP_PCD_RAW_PATH):
                 logger.warning(f'点云文件未检测到稳定落盘: {MAP_PCD_RAW_PATH}')
+
+            # 4. 同步停止采集服务（ExecStop 不保存，不会覆盖刚写完的点云）
+            stop_collect_service(wait=True)
 
             # 6. 点云处理：降采样 → 裁剪 → 压缩点云落盘并复制为默认点云
             if self.map_manager is None:
