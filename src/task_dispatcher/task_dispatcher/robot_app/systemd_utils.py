@@ -17,7 +17,10 @@ def systemctl(action: str, unit: str):
     last_error = 'systemctl 执行失败'
     for cmd in commands:
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+            # start/stop 需等待 ExecStop 与雷达待机 ExecStopPost（TimeoutStopSec=30），
+            # 给足时间避免 systemctl 客户端被提前杀掉、App 误报停止失败
+            t = 35 if action in ('start', 'stop', 'restart') else 8
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=t)
             if proc.returncode == 0:
                 return True, 'systemctl %s %s 成功' % (action, unit)
             last_error = (proc.stderr or proc.stdout or '').strip() or last_error

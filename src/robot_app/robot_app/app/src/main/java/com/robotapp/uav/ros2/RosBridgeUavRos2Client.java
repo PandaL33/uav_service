@@ -41,6 +41,8 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
     private static final long TOPIC_LOG_INTERVAL_MS = 1000;
     /** /robot_app/command 服务调用超时 */
     private static final long SERVICE_TIMEOUT_MS = 5000;
+    /** SERVICE 启停：systemctl stop 需等待 ExecStop + 雷达待机 ExecStopPost，放宽超时 */
+    private static final long SERVICE_CONTROL_TIMEOUT_MS = 40000;
     /** WebSocket 重连退避：1s 起步，最大 5s */
     private static final long RECONNECT_MIN_MS = 1000;
     private static final long RECONNECT_MAX_MS = 5000;
@@ -1120,7 +1122,9 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         };
         pendingCalls.put(id, callback);
         pendingTimeouts.put(id, timeout);
-        main.postDelayed(timeout, SERVICE_TIMEOUT_MS);
+        long timeoutMs = command.startsWith("SERVICE:")
+                ? SERVICE_CONTROL_TIMEOUT_MS : SERVICE_TIMEOUT_MS;
+        main.postDelayed(timeout, timeoutMs);
     }
 
     @Override
