@@ -94,11 +94,14 @@ class MappingManager:
     def _run(self, task_id: str):
         try:
             self.events.publish(task_id, TaskEvent.STARTED,
-                                message='建图任务已开始（可手持或飞行采集，完成后点击终止）')
+                                message='建图任务已开始，正在启动建图服务…')
 
-            # 1. 启动点云采集服务
+            # 1. 启动点云采集服务（互斥服务停止/雷达待机可能较久，超时与 systemd_utils 对齐）
             logger.info('启动build_map_drone.service服务...')
-            subprocess.run(['sudo', 'systemctl', 'start', UNIT_BUILD_MAP], timeout=30)
+            try:
+                subprocess.run(['sudo', 'systemctl', 'start', UNIT_BUILD_MAP], timeout=260)
+            except Exception as e:
+                logger.warning(f'启动 build_map_drone 异常: {e}')
             logger.info('启动build_map_drone.service服务操作完成')
             time.sleep(BUILD_MAP_START_DELAY)
             self.events.publish(task_id, TaskEvent.IN_PROGRESS,

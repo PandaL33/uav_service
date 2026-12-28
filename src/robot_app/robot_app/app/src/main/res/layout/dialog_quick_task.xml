@@ -26,6 +26,16 @@
             android:layout_height="1dp"
             android:layout_weight="1" />
 
+        <ProgressBar
+            android:id="@+id/pb_qt_ego"
+            style="?android:attr/progressBarStyleSmall"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:layout_marginEnd="6dp"
+            android:indeterminate="true"
+            android:indeterminateTint="#2E6BE6"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/tv_qt_ego_status"
             android:layout_width="wrap_content"

@@ -16,8 +16,8 @@ public interface UavRos2Client {
         /** 聚合后的 PX4 遥测 */
         void onTelemetry(Telemetry telemetry);
 
-        /** robot_app_service 上报的 systemd 服务状态 */
-        void onServiceState(String unit, boolean running);
+        /** robot_app_service 上报的 systemd 服务状态：0 已停止 1 运行中 2 启动中 3 停止中 */
+        void onServiceState(String unit, int state);
 
         /** uav_service 的 /mission_event JSON 事件 */
         void onMissionEvent(String json);

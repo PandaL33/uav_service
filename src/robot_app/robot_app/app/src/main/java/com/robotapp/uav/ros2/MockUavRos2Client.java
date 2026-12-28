@@ -112,7 +112,7 @@ public class MockUavRos2Client implements UavRos2Client {
         online = true;
         if (listener != null) listener.onConnectionChanged(true, "MOCK");
         for (Map.Entry<String, Boolean> e : serviceStates.entrySet()) {
-            if (listener != null) listener.onServiceState(e.getKey(), e.getValue());
+            if (listener != null) listener.onServiceState(e.getKey(), e.getValue() ? 1 : 0);
         }
         handler.removeCallbacks(tick);
         handler.post(tick);
@@ -280,9 +280,26 @@ public class MockUavRos2Client implements UavRos2Client {
             return;
         }
         if (parts.length >= 3 && "SERVICE".equalsIgnoreCase(parts[0])) {
-            boolean running2 = "start".equalsIgnoreCase(parts[2]) || "restart".equalsIgnoreCase(parts[2]);
+            String action = parts[2].toLowerCase(Locale.US);
+            if ("status".equals(action)) {
+                boolean run = Boolean.TRUE.equals(serviceStates.get(parts[1]));
+                final String resp = run ? "运行中" : "已停止";
+                handler.postDelayed(() -> {
+                    if (callback != null) callback.onResult(true, resp);
+                }, 300);
+                return;
+            }
+            boolean running2 = "start".equalsIgnoreCase(action) || "restart".equalsIgnoreCase(action);
+            if (listener != null) listener.onServiceState(parts[1], running2 ? 2 : 3);
             serviceStates.put(parts[1], running2);
-            if (listener != null) listener.onServiceState(parts[1], running2);
+            handler.postDelayed(() -> {
+                if (listener != null) listener.onServiceState(parts[1], running2 ? 1 : 0);
+            }, 1200);
+            final String resp = running2 ? "正在启动 " + parts[1] + "…" : "正在停止 " + parts[1] + "…";
+            handler.postDelayed(() -> {
+                if (callback != null) callback.onResult(true, resp);
+            }, 300);
+            return;
         }
         handler.postDelayed(() -> {
             if (callback != null) callback.onResult(true, "OK");

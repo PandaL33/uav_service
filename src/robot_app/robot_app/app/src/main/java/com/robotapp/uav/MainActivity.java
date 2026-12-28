@@ -122,6 +122,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final DataStore store = DataStore.get();
     private final Map<String, Boolean> serviceRunning = new HashMap<>();
+    /** systemd 服务细状态：0 已停止 1 运行中 2 启动中 3 停止中 */
+    private final Map<String, Integer> serviceCodes = new HashMap<>();
     private final List<TaskItem> filteredTasks = new ArrayList<>();
     private final List<String> execLog = new ArrayList<>();
 
@@ -168,6 +170,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private View pageMaps;
     private EditText etMapName;
     private TextView tvMapStatus;
+    private ProgressBar mapStartProgress;
     private TextView tvMapDetail;
     private TextView mapTvSummary;
     private ImageView ivMapImgRef;
@@ -302,6 +305,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     /** 现场建任务：右上 ego_planner 开关与状态 */
     private TextView quickEgoBtn;
     private TextView quickEgoStatus;
+    private ProgressBar quickEgoProgress;
     private boolean quickEgoRunning;
     private boolean quickEgoBusy;
     /** 选中航点坐标步进幅度（米） */
@@ -342,6 +346,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView execTitle;
     private TextView execProgress;
     private TextView execHint;
+    private ProgressBar execStartProgress;
     private TextView btnExecPause;
     private TextView btnExecStop;
     private TextView btnExecClose;
@@ -478,6 +483,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         serviceRunning.put(RobotConfig.UNIT_COLLECT, true);
         serviceRunning.put(RobotConfig.UNIT_VIDEO, true);
         serviceRunning.put(RobotConfig.UNIT_LOCATE, true);
+        serviceCodes.put(RobotConfig.UNIT_COLLECT, 1);
+        serviceCodes.put(RobotConfig.UNIT_VIDEO, 1);
+        serviceCodes.put(RobotConfig.UNIT_LOCATE, 1);
         refreshServiceButtons();
 
         refreshFilters();
@@ -623,6 +631,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         execTitle = findViewById(R.id.tv_exec_title);
         execProgress = findViewById(R.id.tv_exec_progress);
         execHint = findViewById(R.id.tv_exec_hint);
+        execStartProgress = findViewById(R.id.pb_exec_start);
         btnExecPause = findViewById(R.id.btn_exec_pause);
         btnExecStop = findViewById(R.id.btn_exec_stop);
         btnExecClose = findViewById(R.id.btn_exec_close);
@@ -1747,19 +1756,34 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         return (n - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
     }
 
+    /** 服务状态码文案：0 已停止 1 运行中 2 启动中 3 停止中 */
+    private static String serviceStateText(int code) {
+        switch (code) {
+            case 1: return "运行中";
+            case 2: return "启动中…";
+            case 3: return "停止中…";
+            default: return "已停止";
+        }
+    }
+
+    private static boolean isServiceActive(int code) {
+        return code == 1 || code == 2;
+    }
+
     private void toggleService(String unit) {
-        boolean running = Boolean.TRUE.equals(serviceRunning.get(unit));
+        int code = serviceCodes.containsKey(unit)
+                ? serviceCodes.get(unit) : (Boolean.TRUE.equals(serviceRunning.get(unit)) ? 1 : 0);
+        boolean running = isServiceActive(code);
         String action = running ? "stop" : "start";
         String label = unitLabel(unit);
-        ros2.callRobotCommand("SERVICE:" + unit + ":" + action, (ok, msg) -> {
+        ros2.callRobotCommand("SERVICE:" + unit + ":" + action, (ok, msg) -> runOnUiThread(() -> {
             if (ok) {
-                serviceRunning.put(unit, !running);
-                refreshServiceButtons();
-                toast(label + (running ? "：已停止" : "：已启动"));
+                // 后端异步启停并立即受理，进度由 /robot_app/service_state（2 启动中 / 3 停止中）刷新
+                toast(label + (running ? "：正在停止…" : "：正在启动…"));
             } else {
                 toast(label + "操作失败：" + msg);
             }
-        });
+        }));
     }
 
     private String unitLabel(String unit) {
@@ -1769,24 +1793,38 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
 
     private void refreshServiceButtons() {
-        applyService(btnSvcCollect, tvSvcCollectState, serviceRunning.get(RobotConfig.UNIT_COLLECT));
-        applyService(btnSvcVideo, tvSvcVideoState, serviceRunning.get(RobotConfig.UNIT_VIDEO));
-        applyService(btnSvcLocate, tvSvcLocateState, serviceRunning.get(RobotConfig.UNIT_LOCATE));
+        applyService(btnSvcCollect, tvSvcCollectState,
+                serviceCodes.containsKey(RobotConfig.UNIT_COLLECT)
+                        ? serviceCodes.get(RobotConfig.UNIT_COLLECT)
+                        : (Boolean.TRUE.equals(serviceRunning.get(RobotConfig.UNIT_COLLECT)) ? 1 : 0));
+        applyService(btnSvcVideo, tvSvcVideoState,
+                serviceCodes.containsKey(RobotConfig.UNIT_VIDEO)
+                        ? serviceCodes.get(RobotConfig.UNIT_VIDEO)
+                        : (Boolean.TRUE.equals(serviceRunning.get(RobotConfig.UNIT_VIDEO)) ? 1 : 0));
+        applyService(btnSvcLocate, tvSvcLocateState,
+                serviceCodes.containsKey(RobotConfig.UNIT_LOCATE)
+                        ? serviceCodes.get(RobotConfig.UNIT_LOCATE)
+                        : (Boolean.TRUE.equals(serviceRunning.get(RobotConfig.UNIT_LOCATE)) ? 1 : 0));
         refreshTeleServiceStatus();
     }
 
-    /** 遥测面板底部展示建图服务（build_map_drone）与导航服务（ego_planner）启动/关闭状态 */
+    /** 遥测面板底部展示建图服务（build_map_drone）与导航服务（ego_planner）状态（含启动中/停止中） */
     private void refreshTeleServiceStatus() {
         if (tvTeleSvc == null) return;
-        boolean buildRunning = Boolean.TRUE.equals(serviceRunning.get(RobotConfig.UNIT_COLLECT));
-        boolean egoRunning = Boolean.TRUE.equals(serviceRunning.get("ego_planner"));
-        tvTeleSvc.setText("建图服务: " + (buildRunning ? "启动" : "关闭")
-                + " · 导航服务: " + (egoRunning ? "启动" : "关闭"));
+        int build = serviceCodes.containsKey(RobotConfig.UNIT_COLLECT)
+                ? serviceCodes.get(RobotConfig.UNIT_COLLECT)
+                : (Boolean.TRUE.equals(serviceRunning.get(RobotConfig.UNIT_COLLECT)) ? 1 : 0);
+        int ego = serviceCodes.containsKey("ego_planner")
+                ? serviceCodes.get("ego_planner")
+                : (Boolean.TRUE.equals(serviceRunning.get("ego_planner")) ? 1 : 0);
+        tvTeleSvc.setText("建图服务: " + serviceStateText(build)
+                + " · 导航服务: " + serviceStateText(ego));
     }
 
-    private void applyService(View button, TextView state, Boolean running) {
-        boolean on = Boolean.TRUE.equals(running);
-        state.setText(on ? "● 运行中" : "● 已停止");
+    private void applyService(View button, TextView state, int code) {
+        boolean busy = code == 2 || code == 3;
+        boolean on = isServiceActive(code);
+        state.setText(busy ? "● " + serviceStateText(code) : (on ? "● 运行中" : "● 已停止"));
         state.setTextColor(on ? 0xE6FFFFFF : 0xFFD0D5DD);
         button.setBackgroundResource(on ? R.drawable.bg_btn_primary : R.drawable.bg_btn_dark);
     }
@@ -2244,6 +2282,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         quickRecordBtn.setOnClickListener(v -> recordQuickCurrentPosition(etHeight));
         quickEgoBtn = content.findViewById(R.id.btn_qt_ego);
         quickEgoStatus = content.findViewById(R.id.tv_qt_ego_status);
+        quickEgoProgress = content.findViewById(R.id.pb_qt_ego);
         quickEgoRunning = false;
         quickEgoBusy = false;
         quickEgoBtn.setOnClickListener(v -> toggleQuickEgoPlanner());
@@ -2415,6 +2454,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         quickLocStatus = null;
         quickEgoBtn = null;
         quickEgoStatus = null;
+        quickEgoProgress = null;
         quickEgoBusy = false;
     }
 
@@ -2422,25 +2462,38 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private void refreshQuickEgoStatus() {
         if (quickEgoBtn == null && quickEgoStatus == null) return;
         if (ros2 == null || !ros2.isOnline()) {
-            applyQuickEgoUi(false, "未连接");
+            applyQuickEgoUi(0, "未连接");
             return;
         }
         if (quickEgoStatus != null) quickEgoStatus.setText("ego_planner: 查询中…");
         ros2.callRobotCommand("SERVICE:ego_planner:status", (ok, msg) -> runOnUiThread(() -> {
             if (quickEgoBtn == null && quickEgoStatus == null) return;
             if (!ok) {
-                applyQuickEgoUi(false, "查询失败");
+                applyQuickEgoUi(0, "查询失败");
                 return;
             }
-            quickEgoRunning = msg != null && msg.contains("运行中");
-            applyQuickEgoUi(quickEgoRunning, quickEgoRunning ? "运行中" : "已停止");
+            int state = 0;
+            if (msg != null) {
+                if (msg.contains("启动中")) state = 2;
+                else if (msg.contains("停止中")) state = 3;
+                else if (msg.contains("运行中")) state = 1;
+            }
+            applyQuickEgoUi(state, msg);
         }));
     }
 
-    private void applyQuickEgoUi(boolean running, String statusText) {
-        if (quickEgoStatus != null) quickEgoStatus.setText("ego_planner: " + statusText);
+    /** 刷新现场建任务页 ego_planner UI（state 0停止 1运行 2启动中 3停止中） */
+    private void applyQuickEgoUi(int state, String statusText) {
+        quickEgoRunning = isServiceActive(state);
+        if (quickEgoProgress != null) {
+            quickEgoProgress.setVisibility(state == 2 || state == 3 ? View.VISIBLE : View.GONE);
+        }
+        if (quickEgoStatus != null) {
+            quickEgoStatus.setText("ego_planner: "
+                    + (statusText != null && !statusText.isEmpty() ? statusText : serviceStateText(state)));
+        }
         if (quickEgoBtn != null) {
-            quickEgoBtn.setText(running ? "停止" : "启动");
+            quickEgoBtn.setText(quickEgoRunning ? "停止" : "启动");
             quickEgoBtn.setEnabled(!quickEgoBusy);
             quickEgoBtn.setAlpha(quickEgoBusy ? 0.45f : 1f);
         }
@@ -2455,6 +2508,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         final boolean target = !quickEgoRunning;
         quickEgoBusy = true;
+        if (quickEgoProgress != null) quickEgoProgress.setVisibility(View.VISIBLE);
         if (quickEgoStatus != null) {
             quickEgoStatus.setText("ego_planner: " + (target ? "启动中…" : "停止中…"));
         }
@@ -2471,10 +2525,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                         refreshQuickEgoStatus();
                         return;
                     }
-                    quickEgoRunning = target;
-                    applyQuickEgoUi(target, target ? "运行中" : "已停止");
+                    // 后端异步启停，进度由 /robot_app/service_state（2 启动中 / 3 停止中）持续刷新
+                    applyQuickEgoUi(target ? 2 : 3, target ? "启动中…" : "停止中…");
                     if (!target) clearEgoRouteOnViews();
-                    toast(target ? "ego_planner 已启动，等待 /pcl_pose" : "ego_planner 已停止");
+                    toast(target ? "正在启动 ego_planner…" : "正在停止 ego_planner…");
                 }));
     }
 
@@ -3291,6 +3345,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         boolean execRunningNow = "执行中".equals(task.status);
         execHint.setText(execPaused ? "已暂停" : task.status);
         execProgress.setText(task.progressPercent() + "%");
+        if (execStartProgress != null) execStartProgress.setVisibility(View.GONE);
         btnExecPause.setText(execPaused ? "继续" : "暂停");
         btnExecPause.setVisibility(execRunningNow && !task.buildMap ? View.VISIBLE : View.GONE);
         btnExecStop.setVisibility(execRunningNow ? View.VISIBLE : View.GONE);
@@ -3683,6 +3738,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private void setupMapsPage() {
         etMapName = pageMaps.findViewById(R.id.et_map_name);
         tvMapStatus = pageMaps.findViewById(R.id.tv_map_status);
+        mapStartProgress = pageMaps.findViewById(R.id.pb_map_start);
         mapList = pageMaps.findViewById(R.id.map_list);
         ImageView ivMapImg = pageMaps.findViewById(R.id.iv_map_img);
         final TextView tvMapImgState = pageMaps.findViewById(R.id.tv_map_img_state);
@@ -4417,6 +4473,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         updateMapBuildButton();
     }
 
+    /** 建图状态栏启动/停止中进度指示 */
+    private void showMapStartProgress(boolean show) {
+        if (mapStartProgress != null) {
+            mapStartProgress.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+    }
+
     /** 进入地图页时同步机载建图状态（App 重启后可恢复停止按钮） */
     private void syncMapBuildStateFromDevice() {
         if (destroyFlag || ros2 == null || !ros2.isOnline()) return;
@@ -4424,8 +4487,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (destroyFlag || !ok) return;
             boolean running = msg != null && msg.contains("执行中");
             setMapBuildActive(running);
-            if (running && tvMapStatus != null) {
-                tvMapStatus.setText("建图任务执行中…");
+            if (running) {
+                showMapStartProgress(false);
+                if (tvMapStatus != null) tvMapStatus.setText("建图任务执行中…");
             }
         }));
     }
@@ -4437,11 +4501,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             return;
         }
         if (tvMapStatus != null) tvMapStatus.setText("正在停止建图…");
+        showMapStartProgress(true);
         ros2.callRobotCommand("MAP:STOP", (ok, msg) -> runOnUiThread(() -> {
             if (ok) {
                 if (tvMapStatus != null) tvMapStatus.setText("正在结束建图并处理点云…");
                 toast("已结束建图，正在保存…");
             } else {
+                showMapStartProgress(false);
                 if (tvMapStatus != null) tvMapStatus.setText("停止建图失败：" + msg);
                 toast("停止建图失败：" + msg);
                 syncMapBuildStateFromDevice();
@@ -4462,14 +4528,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         String name = etMapName.getText() == null ? "" : etMapName.getText().toString().trim();
         mapBuildName = name;
         mapBuilding = true;
+        if (tvMapStatus != null) tvMapStatus.setText("正在启动建图服务…");
+        showMapStartProgress(true);
         final String cmd = name.isEmpty() ? "MAP:START" : "MAP:START:" + name;
         ros2.callRobotCommand(cmd, (ok, msg) -> runOnUiThread(() -> {
             mapBuilding = false;
             if (ok) setMapBuildActive(true);
             if (tvMapStatus != null) {
-                tvMapStatus.setText(ok ? "建图任务已受理，采集中…"
+                tvMapStatus.setText(ok ? "建图任务已受理，正在启动采集服务…"
                         : "建图发起失败：" + msg);
             }
+            if (!ok) showMapStartProgress(false);
             toast(ok ? "建图任务已发起" : "建图发起失败：" + msg);
             if (!ok) syncMapBuildStateFromDevice();
         }));
@@ -4586,7 +4655,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         switch (event) {
             case "STARTED":
                 setMapBuildActive(true);
-                tvMapStatus.setText("建图任务已开始，采集中…（完成后点击终止）");
+                showMapStartProgress(message != null && message.contains("启动"));
+                tvMapStatus.setText(message == null || message.isEmpty()
+                        ? "建图任务已开始，正在启动建图服务…" : message);
                 clearRealtimePointClouds();
                 // 新一轮建图开始：清空上一轮遗留标记，避免与上次任务混淆
                 if (!mapMarkPicked.isEmpty()) {
@@ -4599,11 +4670,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 break;
             case "IN_PROGRESS":
                 setMapBuildActive(true);
+                showMapStartProgress(message != null && message.contains("启动"));
                 tvMapStatus.setText(message == null || message.isEmpty()
                         ? "建图进行中…" : message);
                 break;
             case "COMPLETED": {
                 setMapBuildActive(false);
+                showMapStartProgress(false);
                 boolean testOnly = message != null && message.contains("未填写地图名称");
                 tvMapStatus.setText(testOnly
                         ? "建图测试完成（未保存地图）"
@@ -4632,6 +4705,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             case "CANCELED":
             case "REJECTED":
                 setMapBuildActive(false);
+                showMapStartProgress(false);
                 tvMapStatus.setText("建图任务结束："
                         + (message == null || message.isEmpty() ? event : message));
                 clearRealtimePointClouds();
@@ -4837,8 +4911,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
 
     @Override
-    public void onServiceState(String unit, boolean running) {
+    public void onServiceState(String unit, int state) {
         runOnUiThread(() -> {
+            serviceCodes.put(unit, state);
+            boolean running = isServiceActive(state);
             Boolean prev = serviceRunning.put(unit, running);
             refreshServiceButtons();
             boolean was = prev != null && prev;
@@ -4847,6 +4923,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 clearEgoRouteOnViews();
             } else if ("ego_planner".equals(unit) && was && !running) {
                 clearEgoRouteOnViews();
+            }
+            // 现场建任务弹窗 ego_planner 状态随 service_state 自动刷新（含启动中/停止中进度）
+            if ("ego_planner".equals(unit) && !quickEgoBusy
+                    && (quickEgoStatus != null || quickEgoBtn != null)) {
+                applyQuickEgoUi(state, null);
             }
         });
     }
@@ -5306,13 +5387,19 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         // 执行详情弹窗同步刷新（进度/状态/操作按钮）
         if (execTask == task) {
             boolean stillRunning = "执行中".equals(task.status);
+            boolean starting = stillRunning && !task.paused
+                    && message != null && message.contains("启动");
             execPaused = task.paused;
             btnExecPause.setText(execPaused ? "继续" : "暂停");
             btnExecPause.setVisibility(stillRunning && !task.buildMap ? View.VISIBLE : View.GONE);
             btnExecStop.setVisibility(stillRunning ? View.VISIBLE : View.GONE);
             execHint.setText(!stillRunning ? task.status
-                    : (execPaused ? "已暂停悬停" : "执行中 " + progress + "%"));
+                    : (execPaused ? "已暂停悬停"
+                    : (starting ? message : "执行中 " + progress + "%")));
             execProgress.setText(Math.max(progress, 0) + "%");
+            if (execStartProgress != null) {
+                execStartProgress.setVisibility(starting ? View.VISIBLE : View.GONE);
+            }
         }
         appendExecLog("任务事件 " + event
                 + (message == null || message.isEmpty() ? "" : " · " + message));

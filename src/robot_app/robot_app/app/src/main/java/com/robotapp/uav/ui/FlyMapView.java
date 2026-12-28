@@ -66,7 +66,7 @@ public class FlyMapView extends View {
     /** 天地图 img_w 最高 18 级；允许最高 19.5（18 级瓦片约放大 1.4 倍） */
     private float zoom = 18f;
     private static final float ZOOM_MIN = 12f;
-    private static final float ZOOM_MAX = 19.5f;
+    private static final float ZOOM_MAX = 21f;
 
     private int layer = LAYER_CAMPUS;
     private float deviceX = 0.22f;

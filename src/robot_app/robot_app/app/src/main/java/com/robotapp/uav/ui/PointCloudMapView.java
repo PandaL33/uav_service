@@ -38,9 +38,14 @@ public class PointCloudMapView extends View {
     private float zClipLo, zClipHi;
 
     // 三维相机参数（正交投影）：yaw 绕世界 Z 轴旋转，elev 为俯仰角（90°=正俯视）
+    private static final float MIN_SCALE = 0.0005f;
+    private static final float MAX_SCALE = 1000f;
+    /** 默认视角 yaw=90°：世界 +X 轴朝屏幕上方（+Y 朝左）。 */
+    private static final float DEFAULT_YAW_DEG = 90f;
+
     private float scale = 1f;
     private float panX, panY;
-    private float yawDeg;
+    private float yawDeg = DEFAULT_YAW_DEG;
     private float elevDeg = 90f;
     private float centerX, centerY;
     private float cyaw = 1f, syaw = 0f, sinE = 1f, cosE = 0f;
@@ -179,7 +184,7 @@ public class PointCloudMapView extends View {
                     @Override
                     public boolean onScale(ScaleGestureDetector d) {
                         float old = scale;
-                        float next = Math.max(0.002f, Math.min(50f, old * d.getScaleFactor()));
+                        float next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, old * d.getScaleFactor()));
                         float k = next / old;
                         // 围绕双指中心缩放，保持焦点世界位置不动
                         float fx = d.getFocusX() - getWidth() / 2f;
@@ -211,7 +216,7 @@ public class PointCloudMapView extends View {
 
             @Override
             public boolean onDoubleTap(MotionEvent e) {
-                yawDeg = 0f;
+                yawDeg = DEFAULT_YAW_DEG;
                 elevDeg = 90f;
                 panX = 0f;
                 panY = 0f;
@@ -429,7 +434,7 @@ public class PointCloudMapView extends View {
         float effYaw = yawDeg;
         if (viewMode == 2 && deviceMarkVisible && cloud != null && pointCount > 0) {
             // 机头朝上：deviceHeading 为 ENU 偏航角（0°=+X 东），换算成使机头指向屏幕上方
-            effYaw = yawDeg + 90f - deviceHeading;
+            effYaw = 90f - deviceHeading;
         }
         double y = Math.toRadians(effYaw);
         double e = Math.toRadians(elevDeg);
@@ -516,7 +521,7 @@ public class PointCloudMapView extends View {
         }
         float spanX = Math.max(maxPx - minPx, 0.001f);
         float spanY = Math.max(maxPy - minPy, 0.001f);
-        scale = Math.max(0.002f, Math.min(50f, Math.min(w * 0.9f / spanX, h * 0.9f / spanY)));
+        scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.min(w * 0.9f / spanX, h * 0.9f / spanY)));
         float cpx = (minPx + maxPx) / 2f;
         float cpy = (minPy + maxPy) / 2f;
         panX = -cpx * scale;
@@ -675,21 +680,19 @@ public class PointCloudMapView extends View {
 
     private void drawWaypoints(Canvas canvas) {
         if (wpCount == 0 || cloud == null || scale <= 0f) return;
-        // 相邻航点按顺序虚线连接（按各自 Z 高度投影）
+        // 航点与航线统一投影到地面(z=0)，与飞机标记、ego 规划线、飞行轨迹保持同一高度基准
         for (int i = 1; i < wpCount; i++) {
             float ax = (wpNX[i - 1] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float ay = (wpNY[i - 1] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-            float az = waypointZ(i - 1);
             float bx = (wpNX[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float by = (wpNY[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-            float bz = waypointZ(i);
-            canvas.drawLine(projX(ax, ay), projY(ax, ay, az),
-                    projX(bx, by), projY(bx, by, bz), wpLine);
+            canvas.drawLine(projX(ax, ay), projY(ax, ay, 0f),
+                    projX(bx, by), projY(bx, by, 0f), wpLine);
         }
         for (int i = 0; i < wpCount; i++) {
             float wx = (wpNX[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float wy = (wpNY[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-            float wz = waypointZ(i);
+            float wz = 0f;
             float sx = projX(wx, wy);
             float sy = projY(wx, wy, wz);
             // 红色三角航点标记：箭头指向航向角（0° 朝北/屏幕上方）

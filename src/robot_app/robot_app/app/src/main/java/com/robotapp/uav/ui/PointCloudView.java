@@ -60,7 +60,7 @@ public class PointCloudView extends View {
     private int viewHeight;
 
     // 转台式正交投影：只允许绕世界 Z 轴的 yaw 与俯仰角 pitch，禁止 roll（画面永不倾斜）
-    private static final float DEFAULT_YAW = 45f;
+    private static final float DEFAULT_YAW = 90f;
     private static final float DEFAULT_PITCH = 55f;
     private static final float PITCH_MIN = 5f;
     private static final float PITCH_MAX = 90f;
@@ -86,7 +86,7 @@ public class PointCloudView extends View {
     /** 每像素旋转角（度） */
     private static final float ROT_PER_PX = 0.4f;
     private static final float MIN_ZOOM = 0.25f;
-    private static final float MAX_ZOOM = 6f;
+    private static final float MAX_ZOOM = 40f;
 
     /** 抽稀后的真实点云（机载米坐标）与高度渐变色 */
     private float[] cloudPts;

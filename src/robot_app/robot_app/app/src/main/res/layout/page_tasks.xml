@@ -347,6 +347,7 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
                     android:orientation="horizontal">
 
                     <TextView
@@ -365,6 +366,16 @@
                         android:text="0%"
                         android:textColor="#2E6BE6"
                         android:textSize="15sp" />
+
+                    <ProgressBar
+                        android:id="@+id/pb_exec_start"
+                        style="?android:attr/progressBarStyleSmall"
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginStart="8dp"
+                        android:indeterminate="true"
+                        android:indeterminateTint="#2E6BE6"
+                        android:visibility="gone" />
                 </LinearLayout>
             </LinearLayout>
 

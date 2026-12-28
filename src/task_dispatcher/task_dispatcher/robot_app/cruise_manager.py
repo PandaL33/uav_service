@@ -160,7 +160,8 @@ class CruiseManager:
     # ------------------------------------------------------------ 执行体
     def _run(self, task_id: str, waypoints: list):
         try:
-            self.events.publish(task_id, TaskEvent.STARTED, progress=0, message='任务已开始')
+            self.events.publish(task_id, TaskEvent.STARTED, progress=0,
+                                message='任务已开始，正在启动导航服务 ego_planner…')
             self.executor.set_stop_action(False)
 
             # 切位置模式（与 uav_service _execute_task_thread 一致）
@@ -168,8 +169,12 @@ class CruiseManager:
 
             # 启动导航服务
             logger.info('启动ego_planner.service服务...')
-            subprocess.run(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER], timeout=120)
+            self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
+                                message='正在启动导航服务 ego_planner…')
+            subprocess.run(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER], timeout=260)
             logger.info('启动ego_planner.service服务操作完成')
+            self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
+                                message='导航服务已就绪，开始前往航点')
 
             same_point_retry = 0
             consec_goals = 0

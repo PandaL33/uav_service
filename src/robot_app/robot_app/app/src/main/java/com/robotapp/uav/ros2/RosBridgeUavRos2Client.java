@@ -982,10 +982,16 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
             String[] kv = part.split("=");
             if (kv.length != 2) continue;
             String unit = kv[0].trim();
-            boolean runningUnit = "1".equals(kv[1].trim());
+            int state = 0;
+            try {
+                state = Integer.parseInt(kv[1].trim());
+            } catch (NumberFormatException e) {
+                state = "1".equals(kv[1].trim()) ? 1 : 0;
+            }
+            final int stateCode = state;
             main.post(() -> {
                 Listener current = listener;
-                if (current != null) current.onServiceState(unit, runningUnit);
+                if (current != null) current.onServiceState(unit, stateCode);
             });
         }
     }

@@ -126,15 +126,33 @@
                 android:textColor="#344054"
                 android:textSize="19.5sp" />
 
-            <TextView
-                android:id="@+id/tv_map_status"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:lineSpacingExtra="6dp"
-                android:text="空闲，可发起新建图任务"
-                android:textColor="#475467"
-                android:textSize="18sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ProgressBar
+                    android:id="@+id/pb_map_start"
+                    style="?android:attr/progressBarStyleSmall"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_marginEnd="8dp"
+                    android:indeterminate="true"
+                    android:indeterminateTint="#2E6BE6"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tv_map_status"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:lineSpacingExtra="6dp"
+                    android:text="空闲，可发起新建图任务"
+                    android:textColor="#475467"
+                    android:textSize="18sp" />
+            </LinearLayout>
 
             <View
                 android:layout_width="1.5dp"

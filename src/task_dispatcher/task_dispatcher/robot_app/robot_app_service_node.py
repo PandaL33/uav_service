@@ -77,7 +77,7 @@ from .map_manager import MapManager
 from .mapping_manager import MappingManager
 from .pcd_publisher import PcdPublisher
 from .px4_telemetry import Px4Telemetry
-from .systemd_utils import is_active, systemctl
+from .systemd_utils import state_code, systemctl, unit_state
 from .task_event import TaskEvent, TaskEventPublisher
 
 
@@ -583,10 +583,30 @@ class RobotAppServiceNode(Node):
             return False, '格式应为 SERVICE:<unit>:<start|stop|restart|status>'
         unit, action = parts[1], parts[2].lower()
         if action == 'status':
-            active = is_active(unit)
-            return True, ('运行中' if active else '已停止')
+            state = unit_state(unit)
+            if state == 'active':
+                return True, '运行中'
+            if state in ('activating', 'reloading', 'refreshing'):
+                return True, '启动中'
+            if state == 'deactivating':
+                return True, '停止中'
+            return True, '已停止'
+        if action not in ('start', 'stop', 'restart'):
+            return False, '未知 SERVICE 操作: ' + action
+        # 启停可能耗时较久（互斥服务停止、雷达待机等）：后台执行并立即返回，
+        # 进度由 /robot_app/service_state 状态码（2 启动中 / 3 停止中）持续上报
+        threading.Thread(target=self._run_service_action,
+                         args=(action, unit), daemon=True).start()
+        word = {'start': '启动', 'stop': '停止', 'restart': '重启'}[action]
+        return True, '正在%s %s…' % (word, unit)
+
+    def _run_service_action(self, action, unit):
         ok, msg = systemctl(action, unit)
-        return ok, msg
+        if ok:
+            self.get_logger().info(msg)
+        else:
+            self.get_logger().error(f'SERVICE:{unit}:{action} 失败: {msg}')
+        self.publish_service_state()
 
     def _handle_power(self, parts):
         if len(parts) < 2 or parts[1].lower() not in ('on', 'off'):
@@ -672,7 +692,7 @@ class RobotAppServiceNode(Node):
             self.fc.engage_position_mode()
             log.info('启动ego_planner.service服务...')
             subprocess.run(['sudo', 'systemctl', 'start', config.UNIT_EGO_PLANNER],
-                           timeout=120)
+                           timeout=260)
             self.goal_executor.set_stop_action(False)
             result = self.goal_executor.walk_to_pos_3d(pos, task_id=task_id)
             if result.get('success', False):
@@ -1133,7 +1153,7 @@ class RobotAppServiceNode(Node):
     def publish_service_state(self):
         items = []
         for unit in config.SERVICE_UNITS:
-            items.append('%s=%d' % (unit, 1 if is_active(unit) else 0))
+            items.append('%s=%d' % (unit, state_code(unit)))
         self.state_pub.publish(String(data=';'.join(items)))
 
 
