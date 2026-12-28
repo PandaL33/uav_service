@@ -126,6 +126,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private final DataStore store = DataStore.get();
     /* ---------------- SuperLIO 漂移全页面警示 ---------------- */
     private LinearLayout locAlertBanner;
+    private TextView locAlertReason;
     private boolean locDriftActive;
     private ToneGenerator locTone;
     private Runnable locAlarmRunnable;
@@ -5520,6 +5521,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         tv.setGravity(Gravity.CENTER);
         locAlertBanner.addView(tv);
+        locAlertReason = new TextView(this);
+        locAlertReason.setTextColor(0xFFFFE4E4);
+        locAlertReason.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        locAlertReason.setGravity(Gravity.CENTER);
+        locAlertBanner.addView(locAlertReason);
         locAlertBanner.setVisibility(View.GONE);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -5528,14 +5534,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
 
     @Override
-    public void onLocalizationStatus(String status) {
-        runOnUiThread(() -> handleLocalizationStatus(status));
+    public void onEvDrift(boolean drift, String reason) {
+        runOnUiThread(() -> handleEvDrift(drift, reason));
     }
 
-    /** 定位健康状态：DRIFT 全页面警示+发声数秒；GPS（依靠 GPS 恢复定位）或 OK 取消标记 */
-    private void handleLocalizationStatus(String status) {
-        if (status == null) return;
-        if ("DRIFT".equals(status)) {
+    /** comms /ev_health 的漂移告警：drift=true 全页面警示+发声数秒；恢复（含 GPS 恢复定位）取消标记 */
+    private void handleEvDrift(boolean drift, String reason) {
+        if (drift) {
             if (!locDriftActive) {
                 locDriftActive = true;
                 if (locAlertBanner != null) {
@@ -5547,7 +5552,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 locAlertBanner.setVisibility(View.VISIBLE);
                 locAlertBanner.bringToFront();
             }
-        } else if ("GPS".equals(status) || "OK".equals(status)) {
+            if (locAlertReason != null) {
+                locAlertReason.setText(reason == null ? "" : reason);
+                locAlertReason.setVisibility((reason == null || reason.isEmpty()) ? View.GONE : View.VISIBLE);
+            }
+        } else {
             if (locDriftActive) {
                 locDriftActive = false;
                 if (locAlertBanner != null) locAlertBanner.setVisibility(View.GONE);

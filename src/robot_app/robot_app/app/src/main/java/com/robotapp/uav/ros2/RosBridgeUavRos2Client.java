@@ -290,8 +290,8 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         send(subscribe(RobotConfig.TOPIC_PCL_POSE, 1, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_LIO_ODOM, "nav_msgs/msg/Odometry",
                 1, "best_effort", "volatile"));
-        // SuperLIO 定位健康状态（DRIFT 漂移告警 / GPS 依靠 GPS 恢复定位 / OK）
-        send(subscribe(RobotConfig.TOPIC_LIO_STATUS, 1, "reliable", "transient_local"));
+        // comms 的 EV 健康快照 /ev_health（既有话题；含 drift 漂移告警与判据文字）
+        send(subscribe(RobotConfig.TOPIC_EV_HEALTH, 1, "reliable", "volatile"));
         send(subscribe(RobotConfig.TOPIC_PCD_MAP, 128, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_GRID_PCD, 128, "reliable", "volatile"));
         // 实时点云增量流：与 web_pointcloud_bridge 发布端 QoS(200) RELIABLE VOLATILE 匹配；
@@ -399,8 +399,8 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
                 case RobotConfig.TOPIC_LIO_ODOM:
                     if (msg != null) applyLioOdom(msg);
                     break;
-                case RobotConfig.TOPIC_LIO_STATUS:
-                    applyLocalizationStatus(data);
+                case RobotConfig.TOPIC_EV_HEALTH:
+                    applyEvHealth(data);
                     break;
                 case RobotConfig.TOPIC_PCD_MAP:
                     applyPcdMap(data);
@@ -488,13 +488,23 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         Log.d(TAG, topic + " <- " + detail);
     }
 
-    /** 解析 SuperLIO 定位健康状态（/lio/localization_status：DRIFT / GPS / OK） */
-    private void applyLocalizationStatus(String status) {
-        if (status == null) return;
-        final String s = status.trim();
+    /** 解析 comms 的 /ev_health：drift=SuperLIO 漂移告警（comms 判别），drift_reason=判据文字 */
+    private void applyEvHealth(String data) {
+        if (data == null) return;
+        boolean drift = false;
+        String reason = "";
+        try {
+            JSONObject o = new JSONObject(data);
+            drift = o.optBoolean("drift", false);
+            reason = o.optString("drift_reason", "");
+        } catch (Exception e) {
+            return;
+        }
+        final boolean d = drift;
+        final String r = reason;
         main.post(() -> {
             Listener current = listener;
-            if (current != null) current.onLocalizationStatus(s);
+            if (current != null) current.onEvDrift(d, r);
         });
     }
 
