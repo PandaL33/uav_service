@@ -290,6 +290,8 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         send(subscribe(RobotConfig.TOPIC_PCL_POSE, 1, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_LIO_ODOM, "nav_msgs/msg/Odometry",
                 1, "best_effort", "volatile"));
+        // SuperLIO 定位健康状态（DRIFT 漂移告警 / GPS 依靠 GPS 恢复定位 / OK）
+        send(subscribe(RobotConfig.TOPIC_LIO_STATUS, 1, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_PCD_MAP, 128, "reliable", "transient_local"));
         send(subscribe(RobotConfig.TOPIC_GRID_PCD, 128, "reliable", "volatile"));
         // 实时点云增量流：与 web_pointcloud_bridge 发布端 QoS(200) RELIABLE VOLATILE 匹配；
@@ -397,6 +399,9 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
                 case RobotConfig.TOPIC_LIO_ODOM:
                     if (msg != null) applyLioOdom(msg);
                     break;
+                case RobotConfig.TOPIC_LIO_STATUS:
+                    applyLocalizationStatus(data);
+                    break;
                 case RobotConfig.TOPIC_PCD_MAP:
                     applyPcdMap(data);
                     break;
@@ -481,6 +486,16 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         if (last != null && now - last < TOPIC_LOG_INTERVAL_MS) return;
         lastTopicLogMs.put(topic, now);
         Log.d(TAG, topic + " <- " + detail);
+    }
+
+    /** 解析 SuperLIO 定位健康状态（/lio/localization_status：DRIFT / GPS / OK） */
+    private void applyLocalizationStatus(String status) {
+        if (status == null) return;
+        final String s = status.trim();
+        main.post(() -> {
+            Listener current = listener;
+            if (current != null) current.onLocalizationStatus(s);
+        });
     }
 
     /** 解析机载聚合遥测 JSON（/robot_app/telemetry，字段定义见 px4_telemetry.py） */

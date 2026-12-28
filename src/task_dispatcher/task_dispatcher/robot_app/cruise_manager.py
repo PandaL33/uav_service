@@ -22,6 +22,8 @@ import subprocess
 import threading
 import time
 
+from std_msgs.msg import Bool
+
 from .config import (LAND_TIMEOUT, WAYPOINT_CONSEC_LIMIT, WAYPOINT_MAX_RETRY,
                      UNIT_EGO_PLANNER)
 from .goal_executor import GOAL_UNREACHABLE, STOPPED
@@ -53,6 +55,14 @@ class CruiseManager:
         self._stop_requested = False
         # 已到达航点（HOVER 暂停停靠时保留现场）
         self.visited_waypoints = []
+        # SZD（安全区慢速定点降落）状态：traj_server 发布 /rkdrone/safe_zone_descent_active，
+        # 任务收尾时若 SZD 已接管，应等 SZD + comms 完成慢降/落地/上锁，
+        # 不能抢发 /stop_planning + NAV_LAND（否则横向未收敛落点固定偏移、PX4 快速砸地）
+        self._szd_lock = threading.Lock()
+        self._szd_active = False
+        self._szd_rx_mono = 0.0
+        self.node.create_subscription(
+            Bool, '/rkdrone/safe_zone_descent_active', self._szd_active_cb, 10)
 
     def set_instant(self, instant_controller):
         self.instant = instant_controller
@@ -293,8 +303,44 @@ class CruiseManager:
                     self.task_paused = False
 
     # ------------------------------------------------------------ 收尾
+    def _szd_active_cb(self, msg):
+        with self._szd_lock:
+            self._szd_active = bool(msg.data)
+            self._szd_rx_mono = time.monotonic()
+
+    def _szd_descent_active(self) -> bool:
+        """SZD 慢速定点降落是否正在接管（与 comms 相同的新鲜度判据：1s 内有效）。"""
+        with self._szd_lock:
+            return self._szd_active and (time.monotonic() - self._szd_rx_mono) <= 1.0
+
     def _land_after_task(self, task_id: str):
-        """任务完成降落：停规划交回控制权 → PX4 原生 LAND → 落地确认 → 上锁兜底。"""
+        """任务完成降落：优先等待 SZD 慢速定点降落 + comms 触地监护完成。
+
+        日志分析（2026-12-28 两趟自动任务）：最后航点进入 SZD 安全区后，
+        旧逻辑立即 stop_planning + NAV_LAND，会打断 traj_server 的 SZD：
+        1) 横向尚未收敛到 map 原点就冻结，导致每次固定落在同一偏移点；
+        2) PX4 AUTO_LAND 按 MPC_LAND_SPEED≈0.98m/s 下降，远快于 SZD 0.05m/s。
+        因此只要检测到 SZD 接管，就安静等待 comms 完成触地→Position→LAND→上锁；
+        仅当最后航点未触发 SZD（或 SZD 超时）时，回退为停规划 + PX4 原生 LAND。
+        """
+        szd_deadline = time.time() + 3.0
+        while time.time() < szd_deadline and self.is_executing:
+            if self._szd_descent_active() or self.telemetry.is_disarmed():
+                break
+            time.sleep(0.1)
+
+        if self._szd_descent_active() and not self.telemetry.is_disarmed():
+            logger.info('检测到 SZD 慢速定点降落接管，等待 comms 完成落地与上锁')
+            szd_timeout = max(LAND_TIMEOUT, 90.0)
+            deadline = time.time() + szd_timeout
+            while time.time() < deadline and self.is_executing:
+                if self.telemetry.is_disarmed():
+                    logger.info('SZD 慢速降落完成并已上锁')
+                    self.events.publish(task_id, TaskEvent.LANDED, message='已降落上锁')
+                    return
+                time.sleep(0.5)
+            logger.warning(f'SZD 降落 {szd_timeout:.0f}s 内未确认上锁，回退原生 LAND 兜底')
+
         self.fc.publish_stop_planning()
         time.sleep(1.0)
         self.fc.land_native()

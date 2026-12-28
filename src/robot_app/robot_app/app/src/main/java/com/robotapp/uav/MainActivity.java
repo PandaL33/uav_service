@@ -7,8 +7,11 @@ import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.os.Bundle;
 import android.text.InputType;
@@ -121,6 +124,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final DataStore store = DataStore.get();
+    /* ---------------- SuperLIO 漂移全页面警示 ---------------- */
+    private LinearLayout locAlertBanner;
+    private boolean locDriftActive;
+    private ToneGenerator locTone;
+    private Runnable locAlarmRunnable;
+    private long locAlarmUntilMs;
     private final Map<String, Boolean> serviceRunning = new HashMap<>();
     /** systemd 服务细状态：0 已停止 1 运行中 2 启动中 3 停止中 */
     private final Map<String, Integer> serviceCodes = new HashMap<>();
@@ -468,6 +477,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             wifiLock.acquire();
         }
         setupWindow();
+        setupLocDriftAlert();
         bindViews();
         setupTopBar();
         setupConsole();
@@ -5476,11 +5486,114 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     protected void onDestroy() {
         destroyFlag = true;
         ui.removeCallbacksAndMessages(null);
+        stopLocAlarmSound();
+        if (locTone != null) {
+            try {
+                locTone.release();
+            } catch (Exception ignored) {
+            }
+            locTone = null;
+        }
         execGridTimerOn = false;
         if (rtsp != null) rtsp.stop();
         if (execRtsp != null) execRtsp.stop();
         if (ros2 != null) ros2.stop();
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         super.onDestroy();
+    }
+
+    /* ---------------- SuperLIO 漂移全页面警示 ---------------- */
+    /** 在 Activity 内容根基上叠加红色告警条，覆盖所有页面与全屏覆盖层 */
+    private void setupLocDriftAlert() {
+        ViewGroup root = findViewById(android.R.id.content);
+        if (root == null) return;
+        locAlertBanner = new LinearLayout(this);
+        locAlertBanner.setOrientation(LinearLayout.VERTICAL);
+        locAlertBanner.setGravity(Gravity.CENTER);
+        locAlertBanner.setBackgroundColor(0xFFD92D20);
+        locAlertBanner.setPadding(24, 14, 24, 14);
+        locAlertBanner.setClickable(false);
+        locAlertBanner.setFocusable(false);
+        TextView tv = new TextView(this);
+        tv.setText("⚠ SuperLIO 定位漂移！请谨慎操作");
+        tv.setTextColor(0xFFFFFFFF);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        tv.setGravity(Gravity.CENTER);
+        locAlertBanner.addView(tv);
+        locAlertBanner.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP;
+        root.addView(locAlertBanner, lp);
+    }
+
+    @Override
+    public void onLocalizationStatus(String status) {
+        runOnUiThread(() -> handleLocalizationStatus(status));
+    }
+
+    /** 定位健康状态：DRIFT 全页面警示+发声数秒；GPS（依靠 GPS 恢复定位）或 OK 取消标记 */
+    private void handleLocalizationStatus(String status) {
+        if (status == null) return;
+        if ("DRIFT".equals(status)) {
+            if (!locDriftActive) {
+                locDriftActive = true;
+                if (locAlertBanner != null) {
+                    locAlertBanner.setVisibility(View.VISIBLE);
+                    locAlertBanner.bringToFront();
+                }
+                startLocAlarmSound();
+            } else if (locAlertBanner != null && locAlertBanner.getVisibility() != View.VISIBLE) {
+                locAlertBanner.setVisibility(View.VISIBLE);
+                locAlertBanner.bringToFront();
+            }
+        } else if ("GPS".equals(status) || "OK".equals(status)) {
+            if (locDriftActive) {
+                locDriftActive = false;
+                if (locAlertBanner != null) locAlertBanner.setVisibility(View.GONE);
+                stopLocAlarmSound();
+            }
+        }
+    }
+
+    /** 漂移告警声：STREAM_ALARM 蜂鸣约 4 秒，不依赖音频资源文件 */
+    private void startLocAlarmSound() {
+        stopLocAlarmSound();
+        try {
+            if (locTone == null) {
+                locTone = new ToneGenerator(AudioManager.STREAM_ALARM, ToneGenerator.MAX_VOLUME);
+            }
+        } catch (Exception e) {
+            locTone = null;
+        }
+        if (locTone == null) return;
+        locAlarmUntilMs = SystemClock.uptimeMillis() + 4000;
+        locAlarmRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (destroyFlag || !locDriftActive) return;
+                try {
+                    locTone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 400);
+                } catch (Exception ignored) {
+                }
+                if (SystemClock.uptimeMillis() < locAlarmUntilMs) {
+                    ui.postDelayed(this, 600);
+                }
+            }
+        };
+        ui.post(locAlarmRunnable);
+    }
+
+    private void stopLocAlarmSound() {
+        if (locAlarmRunnable != null) {
+            ui.removeCallbacks(locAlarmRunnable);
+            locAlarmRunnable = null;
+        }
+        if (locTone != null) {
+            try {
+                locTone.stopTone();
+            } catch (Exception ignored) {
+            }
+        }
     }
 }
