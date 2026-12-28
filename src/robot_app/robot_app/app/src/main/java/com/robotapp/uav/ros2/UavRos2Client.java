@@ -19,10 +19,6 @@ public interface UavRos2Client {
         /** robot_app_service 上报的 systemd 服务状态：0 已停止 1 运行中 2 启动中 3 停止中 */
         void onServiceState(String unit, int state);
 
-        /** comms 的 EV 健康快照（/ev_health）中的 SuperLIO 漂移告警：drift 与判据文字 */
-        default void onEvDrift(boolean drift, String reason) {
-        }
-
         /** uav_service 的 /mission_event JSON 事件 */
         void onMissionEvent(String json);
 

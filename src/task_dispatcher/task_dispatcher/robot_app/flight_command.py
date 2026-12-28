@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""飞控命令封装。
+"""飞控命令封装（对齐 task_dispatcher uav_action_manager）。
 
-- /fmu/in/vehicle_command 发布（DO_SET_MODE / NAV_LAND / ARM_DISARM）
+- 飞控命令（POSITION / LAND / DISARM）只经 comms 服务 /rkdrone/cmd 下发，
+  不直发 PX4 /fmu/in/vehicle_command，不加任何额外控制
 - /stop_planning 发布（ego_planner 控制入口：停轨迹并清目标点，交回飞控控制权）
 - /goal_pose_3d 发布（航点目标点）
 """
@@ -12,7 +13,6 @@ import math
 import time
 
 from geometry_msgs.msg import PoseStamped
-from px4_msgs.msg import VehicleCommand
 from rkdrone_msgs.srv import RKDroneCmd
 from std_msgs.msg import Empty
 
@@ -25,9 +25,8 @@ def call_rkdrone_cmd(node, command: str, timeout: float = 4.0,
                      wait_timeout: float = 3.0):
     """请求 comms /rkdrone/cmd 执行飞控命令，返回 (是否受理, 说明)。
 
-    与原 uav_service 保持一致：POSITION/LAND/DISARM 等命令必须经 comms，
-    才能复用其 SZD 慢降让位、offboard 状态机、/stop_planning 与落地监护上锁逻辑，
-    避免 App 直发 PX4 指令破坏原有 ego/build 流程。
+    与 task_dispatcher uav_command_sender 一致：POSITION/LAND/DISARM 等命令
+    统一经 comms 下发，复用其 SZD 慢降让位、offboard 状态机与落地监护上锁逻辑。
     """
     client = getattr(node, _CMD_CLIENT_ATTR, None)
     if client is None:
@@ -63,66 +62,40 @@ def yaw_to_quaternion(yaw: float):
 
 
 class FlightCommand:
-    """PX4 与 ego_planner 的底层命令发布器。"""
+    """飞控（经 comms）与 ego_planner 的底层命令发布器。"""
 
     def __init__(self, node):
         self.node = node
-        self.vehicle_command_pub = node.create_publisher(
-            VehicleCommand, '/fmu/in/vehicle_command', 10)
         # traj_server 收到 /stop_planning 后停止发送轨迹并清掉目标点/SZD 状态；
         # 无新目标点时它持续发送当前位置设定点，即原地悬停。
         self.stop_planning_pub = node.create_publisher(Empty, '/stop_planning', 10)
         self.goal_pose_3d_pub = node.create_publisher(PoseStamped, '/goal_pose_3d', 10)
         logger.info('飞控命令封装初始化完成')
 
-    # ------------------------------------------------------------ PX4
-    def publish_vehicle_command(self, command, param1=0.0, param2=0.0, param7=0.0):
-        msg = VehicleCommand()
-        msg.param1 = param1
-        msg.param2 = param2
-        msg.param7 = param7
-        msg.command = command
-        msg.target_system = 1
-        msg.target_component = 1
-        msg.source_system = 1
-        msg.source_component = 1
-        msg.from_external = True
-        msg.timestamp = int(self.node.get_clock().now().nanoseconds / 1000)  # 微秒
-        self.vehicle_command_pub.publish(msg)
-
+    # ------------------------------------------------------------ 飞控（comms）
     def engage_position_mode(self):
-        """切换 PX4 定点飞行模式：优先走 comms POSITION（同步其 OFFBOARD 状态机），
-        comms 不可用时回退直发 DO_SET_MODE，保证与原 uav_service 行为一致。"""
+        """切换 PX4 定点飞行模式：经 comms POSITION（同步其 OFFBOARD 状态机）。"""
         ok, msg = call_rkdrone_cmd(self.node, 'POSITION')
         if ok:
             logger.info('已通过 comms 切换定点飞行模式（Position）')
-            return
-        logger.warning(f'comms POSITION 失败（{msg}），回退直发 DO_SET_MODE')
-        self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 9.0)
-        logger.info('已切换定点飞行模式（Position）')
+        else:
+            logger.warning(f'comms POSITION 失败：{msg}')
 
     def land_native(self):
-        """请求降落：优先走 comms LAND（SZD 满降让位 + offboard 退出 + /stop_planning
-        + 落地监护自动上锁），comms 不可用时回退直发 PX4 原生 LAND 兜底。"""
+        """请求降落：经 comms LAND（SZD 让位 + offboard 退出 + 落地监护上锁）。"""
         ok, msg = call_rkdrone_cmd(self.node, 'LAND')
         if ok:
-            logger.info('已请求 comms LAND（含 SZD 延后与落地监护）')
-            return
-        logger.warning(f'comms LAND 失败（{msg}），回退直发 PX4 原生 LAND')
-        self.publish_stop_planning()
-        self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_NAV_LAND)
-        logger.info('已下发 PX4 原生 LAND')
+            logger.info('已通过 comms 请求 LAND')
+        else:
+            logger.warning(f'comms LAND 失败：{msg}')
 
     def disarm(self):
-        """上锁命令：优先走 comms DISARM（处理软上锁闩锁/停规划），不可用时回退直发。"""
+        """上锁命令：经 comms DISARM（处理软上锁闩锁/停规划）。"""
         ok, msg = call_rkdrone_cmd(self.node, 'DISARM')
         if ok:
             logger.info('已通过 comms 请求上锁')
-            return
-        logger.warning(f'comms DISARM 失败（{msg}），回退直发上锁命令')
-        self.publish_vehicle_command(
-            VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 0.0)
-        logger.info('已发送上锁命令')
+        else:
+            logger.warning(f'comms DISARM 失败：{msg}')
 
     # ------------------------------------------------------------ planner
     def publish_stop_planning(self):

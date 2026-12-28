@@ -5290,6 +5290,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 String taskId = o.optString("task_id", "");
                 String message = o.optString("message", "");
                 if (event.isEmpty()) return;
+                if ("EV_DRIFT".equals(event)) {
+                    handleEvDrift(true, o.optString("reason", message));
+                } else if ("EV_DRIFT_CLEARED".equals(event)) {
+                    handleEvDrift(false, "");
+                }
                 TaskItem task = store.findTask(taskId);
                 if (task != null) {
                     String e = event.toLowerCase(Locale.US);
@@ -5533,12 +5538,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         root.addView(locAlertBanner, lp);
     }
 
-    @Override
-    public void onEvDrift(boolean drift, String reason) {
-        runOnUiThread(() -> handleEvDrift(drift, reason));
-    }
-
-    /** comms /ev_health 的漂移告警：drift=true 全页面警示+发声数秒；恢复（含 GPS 恢复定位）取消标记 */
+    /** comms /mission_event 的 EV_DRIFT / EV_DRIFT_CLEARED：触发全页面警示+发声数秒；恢复（含 GPS 恢复定位）取消标记 */
     private void handleEvDrift(boolean drift, String reason) {
         if (drift) {
             if (!locDriftActive) {

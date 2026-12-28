@@ -5,7 +5,8 @@
 流程（对齐 uav_service uav 模式）：
   上报 STARTED → 切位置模式 → 启动 ego_planner.service →
   逐航点执行（/goal_pose_3d，含 HOVER 暂停停靠、不可达降级）→
-  完成后原生降落（NAV_LAND + 落地确认 + 上锁兜底）→ 停 ego_planner → 上报 COMPLETED
+  完成后原点降落（/goal_pose_3d 发布原点目标，等待 SZD 慢降 + comms 落地监护上锁）→
+  停 ego_planner → 上报 COMPLETED
 
 失效降级（对齐编排侧规则）：
 - 同一航点不可达重试 >= WAYPOINT_MAX_RETRY → 跳过该航点，consec += 1
@@ -22,13 +23,10 @@ import subprocess
 import threading
 import time
 
-from std_msgs.msg import Bool
-
-from .config import (LAND_TIMEOUT, WAYPOINT_CONSEC_LIMIT, WAYPOINT_MAX_RETRY,
+from .config import (WAYPOINT_CONSEC_LIMIT, WAYPOINT_MAX_RETRY,
                      UNIT_EGO_PLANNER)
 from .goal_executor import GOAL_UNREACHABLE, STOPPED
 from .pcd_archive import PcdArchiver
-from .systemd_utils import state_code
 from .task_event import TaskEvent
 
 logger = logging.getLogger('robot_app_service.cruise_manager')
@@ -56,16 +54,6 @@ class CruiseManager:
         self._stop_requested = False
         # 已到达航点（HOVER 暂停停靠时保留现场）
         self.visited_waypoints = []
-        # SZD（安全区慢速定点降落）状态：traj_server 发布 /rkdrone/safe_zone_descent_active，
-        # 任务收尾时若 SZD 已接管，应等 SZD + comms 完成慢降/落地/上锁，
-        # 不能抢发 /stop_planning + NAV_LAND（否则横向未收敛落点固定偏移、PX4 快速砸地）
-        self._szd_lock = threading.Lock()
-        self._szd_active = False
-        self._szd_rx_mono = 0.0
-        # ego_planner.service 是否由本任务启动：原有流程已启动时任务结束不误停
-        self._ego_service_owned = False
-        self.node.create_subscription(
-            Bool, '/rkdrone/safe_zone_descent_active', self._szd_active_cb, 10)
 
     def set_instant(self, instant_controller):
         self.instant = instant_controller
@@ -140,8 +128,7 @@ class CruiseManager:
         """App/ESTOP 请求停止当前任务。"""
         aborted = self.abort('App 请求停止任务')
         if aborted is not None:
-            # 空中停止任务：只停规划回悬停，ego_planner/comms 保持运行
-            # （_run 的 finally 在未上锁时不会停止服务，避免空中丢控制栈）
+            # 与 task_dispatcher 一致：停任务时发 /stop_planning 停止轨迹发送
             self.fc.publish_stop_planning()
         elif task_id:
             self.events.publish(task_id, TaskEvent.CANCELED, message='无在执行任务')
@@ -181,21 +168,15 @@ class CruiseManager:
                                 message='任务已开始，正在启动导航服务 ego_planner…')
             self.executor.set_stop_action(False)
 
-            # 启动导航服务（若原有 ego_planner 流程已在运行则沿用，不重启也不在收尾时误停）
+            # 切位置模式（与 uav_service _execute_task_thread 一致）
+            self.fc.engage_position_mode()
+
+            # 启动导航服务
             logger.info('启动ego_planner.service服务...')
             self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
                                 message='正在启动导航服务 ego_planner…')
-            self._ego_service_owned = False
-            if state_code(UNIT_EGO_PLANNER) in (1, 2):
-                logger.info('ego_planner 已在运行（原有流程），沿用不重启')
-            else:
-                self._ego_service_owned = True
-                subprocess.run(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER], timeout=260)
+            subprocess.run(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER], timeout=260)
             logger.info('启动ego_planner.service服务操作完成')
-
-            # 切位置模式（与 uav_service _execute_task_thread 一致；放在服务启动后，
-            # 走 comms POSITION 同步其 OFFBOARD 状态机）
-            self.fc.engage_position_mode()
             self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
                                 message='导航服务已就绪，开始前往航点')
 
@@ -307,13 +288,7 @@ class CruiseManager:
             logger.exception(f'下发巡航任务到无人机时出错: {str(e)}')
             self.events.publish(task_id, TaskEvent.ABORTED, message=str(e))
         finally:
-            # 空中（未确认上锁）不停 ego_planner：该 service 承载整个 demo 栈
-            # （comms/LIO/规划），落地前停掉会丢失 offboard/控制链路；
-            # 仅已落地上锁（或非本次启动）时才停服务，避免影响原有 ego 流程。
-            if self.telemetry.is_disarmed():
-                self._stop_ego_planner_service()
-            else:
-                logger.info('任务结束但未确认上锁，保留 ego_planner/comms 运行')
+            self._stop_ego_planner_service()
             # 仅当仍是本任务时才清状态，避免误清新任务的执行态
             with self._lock:
                 if self.current_task_id == task_id:
@@ -322,55 +297,26 @@ class CruiseManager:
                     self.task_paused = False
 
     # ------------------------------------------------------------ 收尾
-    def _szd_active_cb(self, msg):
-        with self._szd_lock:
-            self._szd_active = bool(msg.data)
-            self._szd_rx_mono = time.monotonic()
-
-    def _szd_descent_active(self) -> bool:
-        """SZD 慢速定点降落是否正在接管（与 comms 相同的新鲜度判据：1s 内有效）。"""
-        with self._szd_lock:
-            return self._szd_active and (time.monotonic() - self._szd_rx_mono) <= 1.0
-
     def _land_after_task(self, task_id: str):
-        """任务完成降落：优先等待 SZD 慢速定点降落 + comms 触地监护完成。
+        """任务完成降落（对齐 task_dispatcher exec_land_command）。
 
-        日志分析（2026-12-28 两趟自动任务）：最后航点进入 SZD 安全区后，
-        旧逻辑立即 stop_planning + NAV_LAND，会打断 traj_server 的 SZD：
-        1) 横向尚未收敛到 map 原点就冻结，导致每次固定落在同一偏移点；
-        2) PX4 AUTO_LAND 按 MPC_LAND_SPEED≈0.98m/s 下降，远快于 SZD 0.05m/s。
-        因此只要检测到 SZD 接管，就安静等待 comms 完成触地→Position→LAND→上锁；
-        仅当最后航点未触发 SZD（或 SZD 超时）时，回退为停规划 + PX4 原生 LAND。
+        持续向 /goal_pose_3d 发布 map 原点 (0,0,0) 目标，由 ego_planner/traj_server
+        收敛到原点并触发 SZD 慢速定点降落，等待 comms 完成触地监护与上锁。
+        不直接发 /stop_planning / NAV_LAND，避免打断 SZD 造成落点偏移与快速下降。
         """
-        szd_deadline = time.time() + 3.0
-        while time.time() < szd_deadline and self.is_executing:
-            if self._szd_descent_active() or self.telemetry.is_disarmed():
-                break
-            time.sleep(0.1)
-
-        if self._szd_descent_active() and not self.telemetry.is_disarmed():
-            logger.info('检测到 SZD 慢速定点降落接管，等待 comms 完成落地与上锁')
-            szd_timeout = max(LAND_TIMEOUT, 90.0)
-            deadline = time.time() + szd_timeout
-            while time.time() < deadline and self.is_executing:
-                if self.telemetry.is_disarmed():
-                    logger.info('SZD 慢速降落完成并已上锁')
-                    self.events.publish(task_id, TaskEvent.LANDED, message='已降落上锁')
-                    return
-                time.sleep(0.5)
-            logger.warning(f'SZD 降落 {szd_timeout:.0f}s 内未确认上锁，回退原生 LAND 兜底')
-
-        # 回退：请求 comms LAND（内部自带 SZD 延后、/stop_planning 与落地监护上锁）
-        self.fc.land_native()
-        deadline = time.time() + LAND_TIMEOUT
-        while time.time() < deadline and self.is_executing:
+        logger.info('任务航点完成，开始原点降落流程（持续发布原点目标）')
+        last_log_t = 0.0
+        while self.is_executing:
             if self.telemetry.is_disarmed():
-                logger.info('任务收尾降落完成并已上锁')
+                logger.info('检测到已停桨，任务收尾降落完成并已上锁')
                 self.events.publish(task_id, TaskEvent.LANDED, message='已降落上锁')
                 return
+            self.fc.publish_goal_3d(self.fc.make_goal_pose(0.0, 0.0, 0.0, 0.0))
+            now = time.time()
+            if now - last_log_t >= 5.0:
+                last_log_t = now
+                logger.info(f'等待原点慢速降落与上锁，当前位置: {self.telemetry.get_position()}')
             time.sleep(0.5)
-        self.fc.disarm()
-        logger.warning(f'任务收尾降落 {LAND_TIMEOUT}s 内未确认落地，已补发上锁命令')
 
     def _abort_and_return_home(self, task_id: str):
         """任务失败收尾：终止自身后，已起飞则触发直线返航，未起飞直接结束。"""
@@ -386,13 +332,10 @@ class CruiseManager:
             # 自身已置为非执行态，即时指令可接管；返航结果由即时指令上报
             self.instant.process('RTL', action_id=f'{task_id}_return')
         else:
+            self.fc.publish_stop_planning()
             self.fc.land_native()
 
     def _stop_ego_planner_service(self):
-        if not self._ego_service_owned:
-            logger.info('ego_planner 非本次任务启动（原有流程/外部启动），保持运行')
-            return
-        self._ego_service_owned = False
         logger.info('停止ego_planner.service服务...')
         try:
             subprocess.Popen(['sudo', 'systemctl', 'stop', UNIT_EGO_PLANNER])
