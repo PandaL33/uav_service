@@ -99,8 +99,9 @@ class InstantFlightController:
             # 1) 接管：停目标点发布（CONTINUE 例外，只放行）
             if kind != 'CONTINUE':
                 self.executor.set_stop_action(True)
-            # 2) 停规划：交回飞控控制权（CONTINUE 不停规划，续航后线程重发目标点）
-            if kind != 'CONTINUE':
+            # 2) 停规划：交回飞控控制权（CONTINUE 不停规划，续航后线程重发目标点；
+            #    LAND 交给 comms 处理，避免提前清掉 traj_server 的 SZD 慢降状态）
+            if kind not in ('CONTINUE', 'LAND'):
                 self.fc.publish_stop_planning()
 
             self.events.publish(

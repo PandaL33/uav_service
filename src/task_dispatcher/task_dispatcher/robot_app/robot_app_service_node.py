@@ -578,6 +578,17 @@ class RobotAppServiceNode(Node):
             self.get_logger().error(f'点云文件发布失败: {e}')
 
     # ------------------------------------------------------------ 服务/电源
+    def _unit_busy(self, unit):
+        """systemd 单元是否处于运行中/启动中。"""
+        try:
+            return state_code(unit) in (1, 2)
+        except Exception:
+            return False
+
+    def _build_map_busy(self):
+        """建图任务线程或 build_map_drone.service 任一在忙即视为建图占用中。"""
+        return self.mapping.is_running() or self._unit_busy(config.UNIT_BUILD_MAP)
+
     def _handle_service(self, parts):
         if len(parts) < 3:
             return False, '格式应为 SERVICE:<unit>:<start|stop|restart|status>'
@@ -593,6 +604,49 @@ class RobotAppServiceNode(Node):
             return True, '已停止'
         if action not in ('start', 'stop', 'restart'):
             return False, '未知 SERVICE 操作: ' + action
+
+        # 保护原有 ego_planner / build_map_drone 流程：两服务互斥（systemd Conflicts=），
+        # App 不能直接 systemctl 启一方把另一方（可能正在飞行/采集中）杀掉；
+        # 建图启停统一走建图任务流程（含 /map_save 保存点云）。
+        if unit == config.UNIT_EGO_PLANNER:
+            if action == 'start':
+                if self._build_map_busy():
+                    return False, '建图服务/建图任务运行中，无法启动导航服务（两者互斥，会中断建图）'
+                if self._unit_busy(unit):
+                    return True, '导航服务已在运行'
+            else:
+                if self.cruise.is_running() or self.cruise.is_executing \
+                        or not self.telemetry.is_disarmed():
+                    return False, '飞行中（未上锁），无法停止/重启导航服务'
+                if action == 'restart' and self._build_map_busy():
+                    return False, '建图服务/建图任务运行中，无法重启导航服务'
+        elif unit == config.UNIT_BUILD_MAP:
+            if action == 'start':
+                if self.cruise.is_running() or self.cruise.is_executing:
+                    return False, '任务执行中，无法启动建图服务（两者互斥，会中断导航）'
+                if self._unit_busy(config.UNIT_EGO_PLANNER):
+                    return False, '导航服务运行中，无法启动建图服务（两者互斥）'
+                if self.mapping.is_running():
+                    return True, '建图任务已在执行'
+                task_id = f'map_{int(time.time())}'
+                if self.mapping.start(task_id, None):
+                    self.grid_pcd.clear()
+                    return True, f'建图任务 {task_id} 已开始（完成后点击终止保存）'
+                return False, '建图任务未受理（已有任务在执行）'
+            else:
+                if self.mapping.is_running():
+                    if action == 'stop':
+                        aborted = self.mapping.stop()
+                        return True, f'已结束建图任务 {aborted}，正在处理并保存'
+                    return False, '建图任务执行中，无法重启建图服务'
+                if action == 'stop' and self._unit_busy(unit):
+                    return False, '建图服务由外部流程启动，请在 地图→终止建图 中保存并停止，避免丢失点云'
+        elif unit == config.UNIT_AGENT and action in ('stop', 'restart'):
+            # microxrce-agent 承载 PX4 uXRCE-DDS 通信，飞行/任务中停止会丢控制与遥测
+            if self.cruise.is_running() or self.cruise.is_executing \
+                    or not self.telemetry.is_disarmed():
+                return False, '飞行/任务中，无法停止或重启定位与飞控通信服务'
+
         # 启停可能耗时较久（互斥服务停止、雷达待机等）：后台执行并立即返回，
         # 进度由 /robot_app/service_state 状态码（2 启动中 / 3 停止中）持续上报
         threading.Thread(target=self._run_service_action,
@@ -669,8 +723,8 @@ class RobotAppServiceNode(Node):
             return False, '未知 NAV 指令'
         if self.cruise.is_executing:
             return False, '任务执行中，暂不接受指点飞行'
-        if self.mapping.is_running():
-            return False, '建图任务执行中，暂不接受指点飞行'
+        if self.mapping.is_running() or self._unit_busy(config.UNIT_BUILD_MAP):
+            return False, '建图服务/建图任务运行中，暂不接受指点飞行（两者互斥）'
         payload = raw.split(':', 2)[2] if raw.count(':') >= 2 else ''
         try:
             coords = [float(v.strip()) for v in payload.split(',') if v.strip()]
@@ -688,11 +742,20 @@ class RobotAppServiceNode(Node):
         """指点飞行执行体（任务线程）：与 cruise_manager._run 同样的启停流程。"""
         task_id = 'manual_goto'
         log = self.get_logger()
+        ego_owned = False
         try:
-            self.fc.engage_position_mode()
+            if self._build_map_busy():
+                self.events.publish(task_id, TaskEvent.ABORTED,
+                                    message='建图服务/建图任务运行中，指点飞行取消（两者互斥）')
+                return
             log.info('启动ego_planner.service服务...')
-            subprocess.run(['sudo', 'systemctl', 'start', config.UNIT_EGO_PLANNER],
-                           timeout=260)
+            if state_code(config.UNIT_EGO_PLANNER) in (1, 2):
+                log.info('ego_planner 已在运行（原有流程），沿用不重启')
+            else:
+                ego_owned = True
+                subprocess.run(['sudo', 'systemctl', 'start', config.UNIT_EGO_PLANNER],
+                               timeout=260)
+            self.fc.engage_position_mode()
             self.goal_executor.set_stop_action(False)
             result = self.goal_executor.walk_to_pos_3d(pos, task_id=task_id)
             if result.get('success', False):
@@ -709,11 +772,17 @@ class RobotAppServiceNode(Node):
             self.events.publish(task_id, TaskEvent.ABORTED,
                                 message='指点飞行异常: ' + str(exc))
         finally:
-            self.fc.publish_stop_planning()
-            try:
-                subprocess.Popen(['sudo', 'systemctl', 'stop', config.UNIT_EGO_PLANNER])
-            except Exception:
-                pass
+            # 未落地上锁时保留 ego_planner/comms（可能正由即时指令 LAND/RTL 接管），
+            # 也不发 /stop_planning 抢 SZD；仅落地后才停本次启动的导航服务
+            if self.telemetry.is_disarmed():
+                self.fc.publish_stop_planning()
+                if ego_owned:
+                    try:
+                        subprocess.Popen(['sudo', 'systemctl', 'stop', config.UNIT_EGO_PLANNER])
+                    except Exception:
+                        pass
+            else:
+                log.info('指点飞行结束但未上锁（或已由即时指令接管），保留 ego_planner/comms 运行')
 
     def _handle_flight(self, parts):
         if len(parts) < 2:
@@ -729,6 +798,8 @@ class RobotAppServiceNode(Node):
                 task_data = json.loads(payload) if payload else {}
             except json.JSONDecodeError as e:
                 return False, f'任务 JSON 解析失败: {e}'
+            if self._build_map_busy():
+                return False, '建图服务/建图任务运行中，无法执行导航任务（两者互斥，会中断建图）'
             task_id = str(task_data.get('taskId') or f'task_{int(time.time())}')
             ok = self.cruise.execute(task_id, task_data)
             return (True, f'任务 {task_id} 已开始执行') if ok else \
@@ -826,6 +897,12 @@ class RobotAppServiceNode(Node):
 
     def _handle_map(self, parts, raw=None):
         sub = parts[1].upper() if len(parts) > 1 else ''
+        if sub in ('START', 'EXEC'):
+            # 不抢占原有导航流程：ego_planner / 任务执行中启动 build_map_drone
+            # 会因 systemd Conflicts= 直接终止导航（飞行中=掉机）
+            if self.cruise.is_running() or self.cruise.is_executing \
+                    or self._unit_busy(config.UNIT_EGO_PLANNER):
+                return False, '导航服务/任务运行中，无法开始建图（ego_planner 与 build_map_drone 互斥，请先结束导航）'
         if sub == 'START':
             name = ''
             if raw is not None and raw.count(':') >= 2:

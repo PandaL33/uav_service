@@ -28,6 +28,7 @@ from .config import (LAND_TIMEOUT, WAYPOINT_CONSEC_LIMIT, WAYPOINT_MAX_RETRY,
                      UNIT_EGO_PLANNER)
 from .goal_executor import GOAL_UNREACHABLE, STOPPED
 from .pcd_archive import PcdArchiver
+from .systemd_utils import state_code
 from .task_event import TaskEvent
 
 logger = logging.getLogger('robot_app_service.cruise_manager')
@@ -61,6 +62,8 @@ class CruiseManager:
         self._szd_lock = threading.Lock()
         self._szd_active = False
         self._szd_rx_mono = 0.0
+        # ego_planner.service 是否由本任务启动：原有流程已启动时任务结束不误停
+        self._ego_service_owned = False
         self.node.create_subscription(
             Bool, '/rkdrone/safe_zone_descent_active', self._szd_active_cb, 10)
 
@@ -136,7 +139,11 @@ class CruiseManager:
     def stop(self, task_id: str = None):
         """App/ESTOP 请求停止当前任务。"""
         aborted = self.abort('App 请求停止任务')
-        if aborted is None and task_id:
+        if aborted is not None:
+            # 空中停止任务：只停规划回悬停，ego_planner/comms 保持运行
+            # （_run 的 finally 在未上锁时不会停止服务，避免空中丢控制栈）
+            self.fc.publish_stop_planning()
+        elif task_id:
             self.events.publish(task_id, TaskEvent.CANCELED, message='无在执行任务')
         return aborted
 
@@ -174,15 +181,21 @@ class CruiseManager:
                                 message='任务已开始，正在启动导航服务 ego_planner…')
             self.executor.set_stop_action(False)
 
-            # 切位置模式（与 uav_service _execute_task_thread 一致）
-            self.fc.engage_position_mode()
-
-            # 启动导航服务
+            # 启动导航服务（若原有 ego_planner 流程已在运行则沿用，不重启也不在收尾时误停）
             logger.info('启动ego_planner.service服务...')
             self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
                                 message='正在启动导航服务 ego_planner…')
-            subprocess.run(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER], timeout=260)
+            self._ego_service_owned = False
+            if state_code(UNIT_EGO_PLANNER) in (1, 2):
+                logger.info('ego_planner 已在运行（原有流程），沿用不重启')
+            else:
+                self._ego_service_owned = True
+                subprocess.run(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER], timeout=260)
             logger.info('启动ego_planner.service服务操作完成')
+
+            # 切位置模式（与 uav_service _execute_task_thread 一致；放在服务启动后，
+            # 走 comms POSITION 同步其 OFFBOARD 状态机）
+            self.fc.engage_position_mode()
             self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
                                 message='导航服务已就绪，开始前往航点')
 
@@ -294,7 +307,13 @@ class CruiseManager:
             logger.exception(f'下发巡航任务到无人机时出错: {str(e)}')
             self.events.publish(task_id, TaskEvent.ABORTED, message=str(e))
         finally:
-            self._stop_ego_planner_service()
+            # 空中（未确认上锁）不停 ego_planner：该 service 承载整个 demo 栈
+            # （comms/LIO/规划），落地前停掉会丢失 offboard/控制链路；
+            # 仅已落地上锁（或非本次启动）时才停服务，避免影响原有 ego 流程。
+            if self.telemetry.is_disarmed():
+                self._stop_ego_planner_service()
+            else:
+                logger.info('任务结束但未确认上锁，保留 ego_planner/comms 运行')
             # 仅当仍是本任务时才清状态，避免误清新任务的执行态
             with self._lock:
                 if self.current_task_id == task_id:
@@ -341,8 +360,7 @@ class CruiseManager:
                 time.sleep(0.5)
             logger.warning(f'SZD 降落 {szd_timeout:.0f}s 内未确认上锁，回退原生 LAND 兜底')
 
-        self.fc.publish_stop_planning()
-        time.sleep(1.0)
+        # 回退：请求 comms LAND（内部自带 SZD 延后、/stop_planning 与落地监护上锁）
         self.fc.land_native()
         deadline = time.time() + LAND_TIMEOUT
         while time.time() < deadline and self.is_executing:
@@ -368,10 +386,13 @@ class CruiseManager:
             # 自身已置为非执行态，即时指令可接管；返航结果由即时指令上报
             self.instant.process('RTL', action_id=f'{task_id}_return')
         else:
-            self.fc.publish_stop_planning()
             self.fc.land_native()
 
     def _stop_ego_planner_service(self):
+        if not self._ego_service_owned:
+            logger.info('ego_planner 非本次任务启动（原有流程/外部启动），保持运行')
+            return
+        self._ego_service_owned = False
         logger.info('停止ego_planner.service服务...')
         try:
             subprocess.Popen(['sudo', 'systemctl', 'stop', UNIT_EGO_PLANNER])
