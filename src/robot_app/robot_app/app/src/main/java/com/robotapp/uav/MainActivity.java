@@ -1803,7 +1803,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
         btnTaskStart.setOnClickListener(v -> startSelectedTask());
         btnTaskStop.setOnClickListener(v -> stopSelectedTask());
-        findViewById(R.id.btn_task_detail).setOnClickListener(v -> showExec(selectedTask));
+        findViewById(R.id.btn_task_detail).setOnClickListener(v -> {
+            if (selectedTask == null) {
+                toast("请先选择任务");
+                return;
+            }
+            if (selectedTask.buildMap) {
+                chooseLocalMapForTask(selectedTask.id, selectedTask.name);
+            } else {
+                showExec(selectedTask);
+            }
+        });
         btnTaskDelete.setOnClickListener(v -> confirmDeleteTask());
 
         btnExecTabMap.setOnClickListener(v -> showExecTab(TAB_MAP));
@@ -1920,7 +1930,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         applyBadge(detailStatus, t.status);
         String sourceLine = "";
         if (t.platform) {
-            sourceLine = t.buildMap ? "\n来源：平台下发建图（可离线执行）"
+            sourceLine = t.buildMap ? "\n来源：平台下发建图（选择本地已建地图上传）"
                     : "\n来源：平台下发（可离线执行/停止）";
         }
         detailInfo.setText("任务编号：" + t.id
@@ -1934,7 +1944,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             points.append(p.done ? "✓ " : "○ ").append(p.name).append("    ");
         }
         if (t.buildMap && t.points.isEmpty()) {
-            detailPoints.setText("建图任务：执行时由遥控器操作起飞/降落，完成后保存点云并在联网后自动上传平台");
+            detailPoints.setText("平台建图任务：先在本地建图，再点击「本地上传」选择本地已建地图上传到该任务号（同一地图可用于多个任务号）");
             detailPoints.setVisibility(View.VISIBLE);
         } else {
             detailPoints.setText("航点 " + t.donePoints() + "/" + t.totalPoints() + "：" + points.toString().trim());
@@ -1943,17 +1953,21 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
         boolean running = "执行中".equals(t.status);
         if (t.buildMap) {
-            // 平台建图任务：允许 App 离线执行；完成后本地保存，联网自动上传平台
+            // 平台建图任务：第一个按钮进入本地建图，第二个按钮选择本地地图上传
             btnTaskStart.setText(running ? "执行中" : "离线建图");
             btnTaskStart.setVisibility(running ? View.GONE : View.VISIBLE);
             btnTaskStop.setVisibility(running ? View.VISIBLE : View.GONE);
             if (btnTaskDelete != null) btnTaskDelete.setVisibility(running ? View.GONE : View.VISIBLE);
-            String hint = "平台建图任务：可离线执行，完成后保存点云，联网后自动上传平台";
-            if ("已完成".equals(t.status)) hint = "建图已完成并已上传平台";
-            else if ("待上传".equals(t.status)) hint = "离线建图已完成，点云已保存，联网后自动上传平台";
+            TextView btnDetail = findViewById(R.id.btn_task_detail);
+            if (btnDetail != null) btnDetail.setText("本地上传");
+            String hint = "平台建图任务：先在本地建图，再点击「本地上传」选择本地地图上传到该任务号";
+            if ("已完成".equals(t.status)) hint = "地图已上传平台";
+            else if ("待上传".equals(t.status)) hint = "待上传：点击「本地上传」选择本地已建地图上传平台";
             detailHint.setText(hint);
             detailHint.setVisibility(View.VISIBLE);
         } else {
+            TextView btnDetail = findViewById(R.id.btn_task_detail);
+            if (btnDetail != null) btnDetail.setText("查看详情");
             // 平台下发巡航任务与本地任务一致：App 可离线执行和停止（联网时平台仍可下发/同步）
             btnTaskStart.setText("开始任务");
             btnTaskStart.setVisibility(running ? View.GONE : View.VISIBLE);
@@ -1996,15 +2010,28 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         tv.setTextColor(color);
     }
 
+    /** 平台建图任务的「离线建图」：跳转到地图管理页发起本地建图 */
+    private void openLocalBuildForTask() {
+        showPage(PAGE_MAPS);
+        syncMapBuildStateFromDevice();
+        String name = etMapName == null || etMapName.getText() == null
+                ? "" : etMapName.getText().toString().trim();
+        if (!name.isEmpty()) {
+            startMapBuild();
+        } else {
+            toast("请在地图管理填写地图名称并点击“开始建图”，建好后回到任务详情点“本地上传”");
+        }
+    }
+
     private void startSelectedTask() {
         if (selectedTask == null) return;
         if (selectedTask.buildMap) {
             if (!online) {
-                detailHint.setText("设备未连接，无法选择本地地图上传");
+                detailHint.setText("设备未连接，无法发起本地建图");
                 detailHint.setVisibility(View.VISIBLE);
                 return;
             }
-            chooseLocalMapForTask(selectedTask.id, selectedTask.name);
+            openLocalBuildForTask();
             return;
         }
         if (!online) {
