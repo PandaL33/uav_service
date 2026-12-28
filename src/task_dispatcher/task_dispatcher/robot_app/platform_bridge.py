@@ -106,16 +106,13 @@ class PlatformBridge:
         map_name = rec.get('map_name') or ('地图_' + task_id)
         st = rec.get('status', 'pending')
         up = rec.get('upload_status', '')
-        if st == 'executing':
-            status = '执行中'
-        elif st == 'uploaded':
+        if st == 'uploaded' or up == 'uploaded':
             status = '已完成'
-        elif st == 'completed':
-            status = '已完成' if up == 'uploaded' else '待上传'
-        elif st == 'aborted':
-            status = '异常'
+        elif st == 'executing':
+            status = '执行中'
         else:
-            status = '待执行'
+            # pending / completed / aborted：统一等待选择本地地图上传
+            status = '待上传'
         return {
             'id': task_id,
             'taskId': task_id,
@@ -126,7 +123,9 @@ class PlatformBridge:
             'map': map_name,
             'device': '平台',
             'status': status,
-            'scheme': '平台下发·离线建图',
+            'scheme': '平台下发·本地地图上传',
+            'map_md5': rec.get('map_md5', ''),
+            'assigned_map_name': rec.get('assigned_map_name', ''),
             'lastRun': '—',
             'nextRun': '—',
             'creator': '平台',
@@ -135,7 +134,6 @@ class PlatformBridge:
             'source': 'platform',
             'platform': True,
             'task_kind': 'buildmap',
-            'map_md5': md5,
             'upload_status': up,
             'upload_error': rec.get('upload_error', ''),
             'received_at': rec.get('received_at', 0),

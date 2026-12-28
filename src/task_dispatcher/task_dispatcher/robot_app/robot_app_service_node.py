@@ -752,6 +752,28 @@ class RobotAppServiceNode(Node):
         if action == 'LIST':
             entries = store.list_entries()
             return True, json.dumps(entries, ensure_ascii=False)
+        if action == 'ASSIGN':
+            # BUILD:STORE:ASSIGN:<task_id>:<map_md5>：平台建图任务绑定本地已建地图并上传
+            rest = ':'.join(parts[3:]).strip() if len(parts) > 3 else ''
+            task_id, _, md5v = rest.rpartition(':')
+            task_id = task_id.strip()
+            md5v = md5v.strip().lower()
+            if not task_id or not re.fullmatch(r'[0-9a-f]{32}', md5v):
+                return False, '格式应为 BUILD:STORE:ASSIGN:<建图任务号>:<32位地图md5>'
+            record, err = self._get_map_record(md5v)
+            if err:
+                return False, err
+            ok, msg = store.assign_map(task_id, md5v, record.get('name', ''))
+            if not ok:
+                return False, msg
+            if self.platform_bridge is not None:
+                try:
+                    self.platform_bridge.sync_platform_tasks()
+                    self.platform_bridge.notify_tasks_changed(
+                        message=f'建图任务 {task_id} 已绑定本地地图并等待上传')
+                except Exception as e:
+                    self.get_logger().warning(f'绑定本地地图后同步任务列表失败: {e}')
+            return True, msg
         if action == 'UPLOAD':
             task_id = ':'.join(parts[3:]).strip() if len(parts) > 3 else ''
             if not task_id:

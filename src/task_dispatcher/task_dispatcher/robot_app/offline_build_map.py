@@ -132,7 +132,8 @@ class OfflineBuildMapStore:
             # 平台重发同一任务号：保留已执行/已上传状态与归档信息
             task.update({k: old[k] for k in ('status', 'upload_status', 'upload_error',
                                              'started_at', 'completed_at', 'uploaded_at',
-                                             'file_id', 'pcd_file_id', 'map_meta')
+                                             'file_id', 'pcd_file_id', 'map_meta',
+                                             'map_md5', 'assigned_map_name', 'assigned_at')
                          if k in old})
         self._write_task(task)
         return task
@@ -231,6 +232,16 @@ class OfflineBuildMapStore:
             d = os.path.join(self.root, name)
             if not os.path.isdir(d):
                 continue
+            task_path = os.path.join(d, 'task.json')
+            rec = self._read_task(task_path) if os.path.isfile(task_path) else None
+            if rec is not None and str(rec.get('map_md5', '')).lower() == target:
+                # 新流程：任务绑定的本地地图已删，未上传的任务退回待上传并解绑
+                if rec.get('upload_status') != 'uploaded':
+                    rec.update({'status': 'pending', 'upload_status': 'pending_upload',
+                                'upload_error': '绑定地图已删除', 'map_md5': '',
+                                'assigned_map_name': '', 'completed_at': None})
+                    self._write_task(rec)
+                continue
             pcd = os.path.join(d, 'compress.pcd')
             if not os.path.isfile(pcd) or self._file_md5(pcd) != target:
                 continue
@@ -291,6 +302,36 @@ class OfflineBuildMapStore:
                              completed_at=None, uploaded_at=None,
                              file_id='', pcd_file_id='', map_meta=None,
                              compress_path='')
+
+    def assign_map(self, task_id, md5, map_name=''):
+        """把某个本地已归档地图绑定到平台建图任务并触发上传。
+
+        同一张本地地图可绑定到多个任务号；任务仅记录 map_md5，不改动本地地图。
+        """
+        tid = str(task_id or '').strip()
+        target = str(md5 or '').strip().lower()
+        rec = self.get_task(tid) if tid else None
+        if rec is None or rec.get('source') != 'platform':
+            return False, '未找到平台建图任务: ' + tid
+        if rec.get('status') == 'executing':
+            return False, '该任务正在建图中，无法绑定本地地图: ' + tid
+        task_dir = self._task_dir(tid)
+        for name in ('map.png',):
+            try:
+                p = os.path.join(task_dir, name)
+                if os.path.isfile(p):
+                    os.remove(p)
+            except OSError as e:
+                logger.warning(f'清理旧上传产物失败 {name}: {e}')
+        self.update_task(
+            tid, status='completed', upload_status='pending_upload',
+            upload_error='', map_md5=target,
+            assigned_map_name=map_name or '', assigned_at=time.time(),
+            completed_at=time.time(), uploaded_at=None,
+            file_id='', pcd_file_id='', map_meta=None, compress_path='')
+        self._wake.set()
+        logger.info(f'平台建图任务 {tid} 已绑定本地地图 {map_name or ""}（{target}），等待上传')
+        return True, f'已绑定本地地图 {map_name or target}，联网后自动上传平台'
 
     def request_upload(self, task_id):
         """手动触发某个已完成平台建图任务的上传检查（联网后由后台上传线程执行）。"""
@@ -435,7 +476,12 @@ class OfflineBuildMapStore:
             logger.debug(f'文件服务器不可达，稍后重试: {args.server_url}')
             return False
         task_dir = self._task_dir(task_id)
-        pcd_path = rec.get('compress_path') or os.path.join(task_dir, 'compress.pcd')
+        assigned_md5 = str(rec.get('map_md5') or '').strip().lower()
+        if assigned_md5:
+            # 新流程：直接上传绑定的本地归档地图点云
+            pcd_path = os.path.join(config.MAP_DATA_DIR, assigned_md5, assigned_md5 + '.pcd')
+        else:
+            pcd_path = rec.get('compress_path') or os.path.join(task_dir, 'compress.pcd')
         if not os.path.isfile(pcd_path):
             # 兜底找任务目录下任意 pcd
             found = None

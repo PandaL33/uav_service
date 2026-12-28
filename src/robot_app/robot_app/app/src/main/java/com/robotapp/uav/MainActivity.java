@@ -1963,7 +1963,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 btnTaskDelete.setVisibility(!running ? View.VISIBLE : View.GONE);
             }
             if (t.platform) {
-                detailHint.setText("平台下发任务：可离线在 App 执行与停止");
+                detailHint.setText(t.buildMap
+                        ? "平台建图任务：选择本地已建地图上传（可多任务共用）"
+                        : "平台下发任务：可离线在 App 执行与停止");
                 detailHint.setVisibility(View.VISIBLE);
             } else {
                 detailHint.setVisibility(View.GONE);
@@ -1998,29 +2000,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (selectedTask == null) return;
         if (selectedTask.buildMap) {
             if (!online) {
-                detailHint.setText("设备未连接，无法执行建图任务");
+                detailHint.setText("设备未连接，无法选择本地地图上传");
                 detailHint.setVisibility(View.VISIBLE);
                 return;
             }
-            selectedTask.status = "执行中";
-            selectedTask.paused = false;
-            refreshFilters();
-            refreshTasks();
-            enterAutoForTask();
-            // 离线执行平台建图任务：只依赖机载映射服务，不依赖平台网络
-            ros2.callRobotCommand("MAP:EXEC:" + selectedTask.id, (ok, msg) -> runOnUiThread(() -> {
-                if (!ok) {
-                    selectedTask.status = "待执行";
-                    detailHint.setText("建图启动失败：" + msg);
-                    detailHint.setVisibility(View.VISIBLE);
-                    refreshFilters();
-                    refreshTasks();
-                    toast("建图启动失败：" + msg);
-                } else {
-                    showExec(selectedTask);
-                    toast("建图任务已开始：" + selectedTask.name);
-                }
-            }));
+            chooseLocalMapForTask(selectedTask.id, selectedTask.name);
             return;
         }
         if (!online) {
@@ -4250,22 +4234,22 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapDetailActive = false;
     }
 
-    /** 平台离线建图任务：查看待执行/待上传/已上传任务并支持离线执行、触发上传。 */
+    /** 平台建图任务：查看任务并选择本地已建地图上传（同一本地地图可用于多个任务号）。 */
     private void showOfflineBuildTasksDialog() {
         if (ros2 == null || !ros2.isOnline()) {
-            toast("链路未连接，无法读取离线建图任务");
+            toast("链路未连接，无法读取平台建图任务");
             return;
         }
         ros2.callRobotCommand("BUILD:STORE:LIST", (ok, msg) -> runOnUiThread(() -> {
             if (!ok) {
-                toast("读取离线建图任务失败：" + msg);
+                toast("读取平台建图任务失败：" + msg);
                 return;
             }
             JSONArray arr;
             try {
                 arr = new JSONArray(msg);
             } catch (Exception e) {
-                toast("解析离线建图任务列表失败");
+                toast("解析平台建图任务列表失败");
                 return;
             }
             final List<JSONObject> entries = new ArrayList<>();
@@ -4274,29 +4258,34 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null || !"platform".equals(o.optString("source", ""))) continue;
                 entries.add(o);
-                long sz = o.optLong("size_bytes", 0);
                 String st = o.optString("status", "");
                 String up = o.optString("upload_status", "");
                 String state;
-                if ("uploaded".equals(st)) state = "已上传平台（点击可重新建图）";
-                else if ("executing".equals(st)) state = "执行中";
-                else if ("completed".equals(st) && "uploaded".equals(up)) state = "已上传平台（点击可重新建图）";
-                else if ("completed".equals(st)) state = "待上传（点击可上传/重新建图）";
-                else if ("aborted".equals(st)) state = "异常中止（点击重新执行）";
-                else state = "待执行（点击开始离线建图）";
+                if ("uploaded".equals(st) || "uploaded".equals(up)) {
+                    state = "已上传平台（点击可重新选择本地地图上传）";
+                } else if ("executing".equals(st)) {
+                    state = "执行中";
+                } else {
+                    String bound = o.optString("assigned_map_name", "");
+                    state = bound.isEmpty()
+                            ? "待上传（点击选择本地地图上传）"
+                            : "待上传（已绑定：" + bound + "，点击可更换）";
+                }
                 String err = o.optString("upload_error", "");
-                if (!err.isEmpty() && !"uploaded".equals(st)) state += " · " + err;
-                labelList.add(String.format(Locale.US, "%s\n%s · %.2f MB · %s",
+                if (!err.isEmpty() && !"uploaded".equals(st) && !"uploaded".equals(up)) {
+                    state += " · " + err;
+                }
+                labelList.add(String.format(Locale.US, "%s\n%s · %s",
                         o.optString("map_name", o.optString("task_id", "")),
-                        o.optString("task_id", ""), sz / 1048576.0, state));
+                        o.optString("task_id", ""), state));
             }
             if (entries.isEmpty()) {
-                toast("暂无平台离线建图任务（平台下发 BuildMap 后显示）");
+                toast("暂无平台建图任务（平台下发 BuildMap 后显示）");
                 return;
             }
             final CharSequence[] labels = labelList.toArray(new CharSequence[0]);
             new AlertDialog.Builder(this)
-                    .setTitle("平台离线建图任务")
+                    .setTitle("平台建图任务（选择本地地图上传）")
                     .setItems(labels, (d, which) -> onOfflineBuildTaskClick(entries.get(which)))
                     .setNegativeButton("关闭", null)
                     .show();
@@ -4307,68 +4296,82 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         final String tid = o.optString("task_id", "");
         final String name = o.optString("map_name", tid);
         String st = o.optString("status", "");
-        String up = o.optString("upload_status", "");
         if (tid.isEmpty()) return;
         if ("executing".equals(st)) {
             toast("该任务正在执行中：" + name);
             return;
         }
-        boolean uploaded = "uploaded".equals(st)
-                || ("completed".equals(st) && "uploaded".equals(up));
-        if (uploaded) {
-            // 已上传任务：支持重新建图，完成后按同一任务号上传并覆盖平台原地图
-            new AlertDialog.Builder(this)
-                    .setTitle("重新离线建图")
-                    .setMessage("地图：" + name + "\n任务号：" + tid
-                            + "\n\n该任务已上传平台。重新建图将覆盖本地旧点云，完成后使用同一任务号上传，"
-                            + "平台会覆盖原地图。")
-                    .setPositiveButton("重新建图", (d, w) -> confirmStartOfflineBuild(tid, name, true))
-                    .setNegativeButton("取消", null)
-                    .show();
-            return;
-        }
-        if ("completed".equals(st)) {
-            // 已完成待上传：可选择立即上传或重新建图
-            new AlertDialog.Builder(this)
-                    .setTitle(name)
-                    .setMessage("任务号：" + tid + "\n该任务已完成，等待上传平台。")
-                    .setPositiveButton("立即上传", (d, w) -> ros2.callRobotCommand(
-                            "BUILD:STORE:UPLOAD:" + tid,
-                            (ok, msg) -> runOnUiThread(() -> toast(ok ? msg : "触发上传失败：" + msg))))
-                    .setNeutralButton("重新建图", (d, w) -> confirmStartOfflineBuild(tid, name, false))
-                    .setNegativeButton("取消", null)
-                    .show();
-            return;
-        }
-        // 待执行 / 异常中止
-        confirmStartOfflineBuild(tid, name, false);
+        chooseLocalMapForTask(tid, name);
     }
 
-    private void confirmStartOfflineBuild(String tid, String name, boolean remap) {
+    /** 拉取本地已归档地图列表，选择一张绑定到平台建图任务并上传。 */
+    private void chooseLocalMapForTask(String tid, String taskName) {
+        if (ros2 == null || !ros2.isOnline()) {
+            toast("设备未连接，无法读取本地地图");
+            return;
+        }
+        ros2.callRobotCommand("MAP:LIST", (ok, msg) -> runOnUiThread(() -> {
+            if (!ok) {
+                toast("读取本地地图失败：" + msg);
+                return;
+            }
+            JSONArray arr;
+            try {
+                arr = new JSONArray(msg);
+            } catch (Exception e) {
+                toast("解析本地地图列表失败");
+                return;
+            }
+            final List<String> md5List = new ArrayList<>();
+            final List<String> nameList = new ArrayList<>();
+            final List<String> labels = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject m = arr.optJSONObject(i);
+                if (m == null) continue;
+                String md5 = m.optString("md5", "");
+                if (md5.isEmpty()) continue;
+                String mname = m.optString("name", md5.substring(0, Math.min(8, md5.length())));
+                long sz = m.optLong("pcd_size", 0);
+                String created = m.optString("created", "");
+                md5List.add(md5);
+                nameList.add(mname);
+                labels.add(String.format(Locale.US, "%s\n%s · %.2f MB",
+                        mname, created, sz / 1048576.0));
+            }
+            if (md5List.isEmpty()) {
+                toast("本地暂无已建地图，请先在地图管理建图");
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("选择上传的本地地图（任务 " + taskName + "）")
+                    .setItems(labels.toArray(new CharSequence[0]), (d, which) ->
+                            confirmUploadLocalMap(tid, taskName, md5List.get(which), nameList.get(which)))
+                    .setNegativeButton("取消", null)
+                    .show();
+        }));
+    }
+
+    private void confirmUploadLocalMap(String tid, String taskName, String md5, String mapName) {
         new AlertDialog.Builder(this)
-                .setTitle(remap ? "确认重新建图" : "开始离线建图")
-                .setMessage("地图：" + name + "\n任务号：" + tid
-                        + (remap ? "\n\n将清除本地旧建图产物并重新采集，完成后按同一任务号上传，平台会覆盖原地图。"
-                        : "\n\n将启动机载建图服务，可手持或飞行采集；完成后在任务详情点击终止保存，"
-                        + "联网后自动上传平台。"))
-                .setPositiveButton(remap ? "重新建图" : "开始建图", (d, w) -> startOfflineBuildTask(tid, name))
+                .setTitle("确认上传本地地图")
+                .setMessage("任务：" + taskName + "\n任务号：" + tid
+                        + "\n本地地图：" + mapName
+                        + "\n\n将该地图上传到平台并绑定此任务号；同一张本地地图可重复用于多个任务号。")
+                .setPositiveButton("上传", (d, w) -> sendAssignLocalMap(tid, md5, mapName))
                 .setNegativeButton("取消", null)
                 .show();
     }
 
-    private void startOfflineBuildTask(String tid, String name) {
-        ros2.callRobotCommand("MAP:EXEC:" + tid, (ok, msg) -> runOnUiThread(() -> {
-            if (!ok) {
-                toast("建图启动失败：" + msg);
-                return;
-            }
-            setMapBuildActive(true);
-            if (tvMapStatus != null) {
-                tvMapStatus.setText("离线建图任务执行中：" + name + "（完成后点击停止建图）");
-            }
-            toast("离线建图任务已开始：" + name);
-            loadTasksFromDevice(true);
-        }));
+    private void sendAssignLocalMap(String tid, String md5, String mapName) {
+        ros2.callRobotCommand("BUILD:STORE:ASSIGN:" + tid + ":" + md5, (ok, msg) ->
+                runOnUiThread(() -> {
+                    if (!ok) {
+                        toast("绑定上传失败：" + msg);
+                        return;
+                    }
+                    toast("已选择地图 " + mapName + "，等待上传平台");
+                    loadTasksFromDevice(true);
+                }));
     }
 
     /** 更新建图按钮状态：未建图为「开始建图」，建图中为「停止建图」 */
