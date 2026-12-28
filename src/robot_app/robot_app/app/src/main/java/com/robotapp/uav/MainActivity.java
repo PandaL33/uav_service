@@ -1961,7 +1961,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             TextView btnDetail = findViewById(R.id.btn_task_detail);
             if (btnDetail != null) btnDetail.setText("本地上传");
             String hint = "平台建图任务：先在本地建图，再点击「本地上传」选择本地地图上传到该任务号";
-            if ("已完成".equals(t.status)) hint = "地图已上传平台";
+            if ("已完成".equals(t.status)) hint = "地图已上传平台，可再次点击「本地上传」重新上传覆盖";
             else if ("待上传".equals(t.status)) hint = "待上传：点击「本地上传」选择本地已建地图上传平台";
             detailHint.setText(hint);
             detailHint.setVisibility(View.VISIBLE);
@@ -2936,6 +2936,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                     for (TaskItem nt : list) {
                         TaskItem ot = oldById.get(nt.id);
                         if (ot == null) continue;
+                        // 平台建图任务状态（待上传/已完成）以机载后端为准，避免保留旧状态导致上传完成后不刷新
+                        if (nt.buildMap) continue;
                         if (!"待执行".equals(ot.status)) {
                             nt.status = ot.status;
                             nt.paused = ot.paused;
