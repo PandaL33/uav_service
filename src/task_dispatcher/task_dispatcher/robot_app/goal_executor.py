@@ -43,6 +43,9 @@ class GoalExecutor:
 
         # 停止标志：即时指令（HOVER/RTL/LAND）接管前置位，恢复/新任务时清零
         self._stop_action = False
+        # 停止置位与 /goal_pose_3d 发布互斥：保证停止时 /stop_planning 之后不会
+        # 再补发目标点，否则 comms 会把它当成“新目标”恢复轨迹输出、重新规划继续飞
+        self._publish_lock = threading.Lock()
 
         # planner 不可达观测（/mission_event 上报 OBSTACLE/PLAN_FAILED/REPLAN_FAILED）
         self._planner_unreach_t = None
@@ -53,7 +56,16 @@ class GoalExecutor:
 
     # ------------------------------------------------------------ 停止控制
     def set_stop_action(self, stop: bool):
-        self._stop_action = stop
+        with self._publish_lock:
+            self._stop_action = stop
+
+    def publish_goal_if_running(self, pose) -> bool:
+        """未请求停止时才发布 /goal_pose_3d；与 set_stop_action 互斥，返回是否已发布。"""
+        with self._publish_lock:
+            if self._stop_action:
+                return False
+            self.fc.publish_goal_3d(pose)
+            return True
 
     # ------------------------------------------------------------ planner 观测
     def _mission_event_cb(self, msg: String):
@@ -107,9 +119,7 @@ class GoalExecutor:
             last_sample_t = time.time()
 
             while True:
-                self.fc.publish_goal_3d(pose)
-
-                if self._stop_action:
+                if not self.publish_goal_if_running(pose):
                     cur = self.telemetry.get_position()
                     logger.info(f'收到停止指令，飞行动作提前结束, 当前位置: {cur}')
                     return {'success': False, 'message': f'{STOPPED} 收到停止指令'}

@@ -311,7 +311,11 @@ class CruiseManager:
                 logger.info('检测到已停桨，任务收尾降落完成并已上锁')
                 self.events.publish(task_id, TaskEvent.LANDED, message='已降落上锁')
                 return
-            self.fc.publish_goal_3d(self.fc.make_goal_pose(0.0, 0.0, 0.0, 0.0))
+            # 与停止置位互斥，避免停止瞬间再补发原点目标导致 comms 重新接受目标
+            if not self.executor.publish_goal_if_running(
+                    self.fc.make_goal_pose(0.0, 0.0, 0.0, 0.0)):
+                logger.info('降落收尾收到停止指令，停止发布原点目标')
+                return
             now = time.time()
             if now - last_log_t >= 5.0:
                 last_log_t = now
