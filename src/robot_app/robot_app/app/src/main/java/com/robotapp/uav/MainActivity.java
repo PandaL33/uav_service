@@ -418,6 +418,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView mapLiveInfo;
     private float[] lastLiveCloudXyz;
     private int lastLiveCloudCount;
+    /** 地图页当前航点航线（归一化坐标/朝角/高度/标签），实时点云页同步叠加 */
+    private float[] mapRouteNX, mapRouteNY, mapRouteHeads, mapRouteZs;
+    private String[] mapRouteLabels;
     private boolean mapLiveTimerOn;
     private final Runnable mapLiveTick = new Runnable() {
         @Override
@@ -735,6 +738,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             boolean on = !cloudMap.isShowTf();
             cloudMap.setShowTf(on);
             if (consoleLiveCloud != null) consoleLiveCloud.setShowTf(on);
+            if (miniLiveCloud != null) miniLiveCloud.setShowTf(on);
+            if (mapLiveCloud != null) mapLiveCloud.setShowTf(on);
             styleSeg(tvMapTf, on);
         });
         findViewById(R.id.tv_map_avoid_dec).setOnClickListener(v -> changeAvoidRadius(-0.25f));
@@ -1566,7 +1571,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         cloudMap.setTempPoint(tempX, tempY, h);
     }
 
-    /** 将已标注航点（含新增）同步到点云地图红色渲染 */
+    /** 同步已标注航点到地图页，并镜像到实时点云页（保持与地图页一致的航线叠加） */
     private void syncWaypointsToCloud() {
         int n = flyMap.getWaypointCount();
         float[] xs = new float[n];
@@ -1577,11 +1582,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             ys[i] = flyMap.waypointY(i);
             labels[i] = flyMap.waypointLabel(i);
         }
-        cloudMap.setWaypoints(xs, ys, labels);
-        if (miniCloudMap != null) miniCloudMap.setWaypoints(xs, ys, labels);
+        mapRouteNX = xs;
+        mapRouteNY = ys;
+        mapRouteLabels = labels;
+        mapRouteHeads = null;
+        mapRouteZs = null;
+        applyMapRouteToViews();
     }
 
-    /** 控制台点云地图叠加当前执行任务的任务点与连线（任务结束/终止后恢复已标注航点） */
+    /** 控制台点云地图/实时点云叠加当前执行任务的任务点与连线（任务结束/终止后恢复已标注航点） */
     private void showTaskWaypointsOnCloud(TaskItem task) {
         if (cloudMap == null) return;
         if (task == null || task.points.isEmpty()) {
@@ -1602,8 +1611,50 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             zs[i] = p.height;
             labels[i] = p.name;
         }
-        cloudMap.setWaypoints(xs, ys, labels, heads, zs);
-        if (miniCloudMap != null) miniCloudMap.setWaypoints(xs, ys, labels, heads, zs);
+        mapRouteNX = xs;
+        mapRouteNY = ys;
+        mapRouteLabels = labels;
+        mapRouteHeads = heads;
+        mapRouteZs = zs;
+        applyMapRouteToViews();
+    }
+
+    /** 把当前地图页航线同步到点云地图/小窗，以及实时点云页面（地图页归一化坐标转 ENU 米） */
+    private void applyMapRouteToViews() {
+        if (cloudMap != null) {
+            cloudMap.setWaypoints(mapRouteNX, mapRouteNY, mapRouteLabels, mapRouteHeads, mapRouteZs);
+        }
+        if (miniCloudMap != null) {
+            miniCloudMap.setWaypoints(mapRouteNX, mapRouteNY, mapRouteLabels, mapRouteHeads, mapRouteZs);
+        }
+        // 建图标记点非空时实时点云显示标记点；否则实时点云与地图页航线保持一致
+        if (mapMarkPicked == null || mapMarkPicked.isEmpty()) {
+            applyMapRouteToLiveClouds();
+        }
+    }
+
+    /** 航点归一化坐标 -> 实时点云视图的 ENU 米坐标并应用 */
+    private void applyMapRouteToLiveClouds() {
+        int n = mapRouteNX != null && mapRouteNY != null
+                ? Math.min(mapRouteNX.length, mapRouteNY.length) : 0;
+        float[] xs = null, ys = null;
+        String[] labels = null;
+        float[] zs = null, heads = null;
+        if (n > 0) {
+            xs = new float[n];
+            ys = new float[n];
+            labels = mapRouteLabels;
+            zs = mapRouteZs;
+            heads = mapRouteHeads;
+            for (int i = 0; i < n; i++) {
+                xs[i] = mapToMeters(mapRouteNX[i]);
+                ys[i] = mapToMeters(mapRouteNY[i]);
+            }
+        }
+        if (consoleLiveCloud != null) consoleLiveCloud.setWaypoints(xs, ys, labels, zs, heads);
+        if (miniLiveCloud != null) miniLiveCloud.setWaypoints(xs, ys, labels, zs, heads);
+        if (mapLiveCloud != null) mapLiveCloud.setWaypoints(xs, ys, labels, zs, heads);
+        if (execCloud != null) execCloud.setWaypoints(xs, ys, labels, zs, heads);
     }
     private Telemetry latestTelemetry;
     private void setupCollapse(final TextView toggle, final View panel, final String name) {
@@ -3811,6 +3862,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         mapLiveOverlay = pageMaps.findViewById(R.id.map_live_overlay);
         mapLiveCloud = pageMaps.findViewById(R.id.mlive_cloud);
         mapLiveInfo = pageMaps.findViewById(R.id.tv_mlive_info);
+        if (mapLiveCloud != null) {
+            mapLiveCloud.setViewMode(mapViewMode);
+            mapLiveCloud.setShowTf(cloudMap == null || cloudMap.isShowTf());
+        }
         mapLiveOverlay.setClickable(true);
         pageMaps.findViewById(R.id.btn_map_live).setOnClickListener(v -> showMapLiveCloud());
         if (mapLiveOverlay != null) mapLiveOverlay.setVisibility(View.GONE);
@@ -3977,12 +4032,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         toast("已添加航点 " + mapMarkPicked.size() + "（yaw " + Math.round(w) + "°）");
     }
 
-    /** 同步建图标记航点到实时点云视图（世界 ENU 米坐标，与点云同一投影） */
+    /** 同步建图标记航点到实时点云视图（世界 ENU 米坐标，与点云同一投影）；无标记时恢复地图页航线 */
     private void syncMapWpWaypoints() {
         if (btnMapMark != null) {
             btnMapMark.setText("记录当前位置");
         }
-        if (mapLiveCloud == null && consoleLiveCloud == null) return;
+        if (mapMarkPicked.isEmpty()) {
+            applyMapRouteToLiveClouds();
+            return;
+        }
         int n = mapMarkPicked.size();
         float[] xs = new float[n];
         float[] ys = new float[n];
@@ -4000,6 +4058,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (mapLiveCloud != null) mapLiveCloud.setWaypoints(xs, ys, labels, zs, yaws);
         if (consoleLiveCloud != null) consoleLiveCloud.setWaypoints(xs, ys, labels, zs, yaws);
         if (miniLiveCloud != null) miniLiveCloud.setWaypoints(xs, ys, labels, zs, yaws);
+        if (execCloud != null) execCloud.setWaypoints(xs, ys, labels, zs, yaws);
     }
 
     private void refreshMapMarkInfo() {
@@ -4865,6 +4924,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 consoleLiveCloud.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
             }
             if (miniLiveCloud != null) miniLiveCloud.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
+            if (mapLiveCloud != null) {
+                mapLiveCloud.setDevicePositionMeters(t.posX, t.posY, t.heading, "Uav");
+            }
             if (flyMap != null) flyMap.setDevicePosition(t.mapX, t.mapY, t.heading, "Uav");
             if (miniFlyMap != null) miniFlyMap.setDevicePosition(t.mapX, t.mapY, t.heading, "Uav");
             if (!Float.isNaN(t.posX) && !Float.isNaN(t.posY)) {
@@ -4897,6 +4959,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         cloudMap.setFlightTrail(xs, ys);
         if (consoleLiveCloud != null) consoleLiveCloud.setFlightTrail(xs, ys);
         if (miniLiveCloud != null) miniLiveCloud.setFlightTrail(xs, ys);
+        if (mapLiveCloud != null) mapLiveCloud.setFlightTrail(xs, ys);
         // 任务详情地图不叠加实际飞行轨迹（黄色线）
     }
 
@@ -4916,19 +4979,30 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         if (consoleLiveCloud != null) {
             consoleLiveCloud.setFlightTrail(null, null);
+            consoleLiveCloud.setPlanPath(null, null);
         }
         if (miniLiveCloud != null) {
             miniLiveCloud.setFlightTrail(null, null);
+            miniLiveCloud.setPlanPath(null, null);
         }
+        if (mapLiveCloud != null) {
+            mapLiveCloud.setFlightTrail(null, null);
+            mapLiveCloud.setPlanPath(null, null);
+        }
+        if (execCloud != null) execCloud.setPlanPath(null, null);
     }
 
-    /** /robot_app/plan_path 规划轨迹采样点：叠加到点云地图/执行详情地图 */
+    /** /robot_app/plan_path 规划轨迹采样点：叠加到点云地图/执行详情地图及实时点云页 */
     @Override
     public void onPlanPath(float[] xs, float[] ys, int trajId) {
         runOnUiThread(() -> {
             if (destroyFlag) return;
             cloudMap.setPlanPath(xs, ys);
             if (execMap != null) execMap.setPlanPath(xs, ys);
+            if (consoleLiveCloud != null) consoleLiveCloud.setPlanPath(xs, ys);
+            if (miniLiveCloud != null) miniLiveCloud.setPlanPath(xs, ys);
+            if (mapLiveCloud != null) mapLiveCloud.setPlanPath(xs, ys);
+            if (execCloud != null) execCloud.setPlanPath(xs, ys);
         });
     }
 

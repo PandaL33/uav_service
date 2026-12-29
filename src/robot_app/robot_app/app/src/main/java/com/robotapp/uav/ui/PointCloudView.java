@@ -111,6 +111,10 @@ public class PointCloudView extends View {
     private int trailN;
     private final Paint trailPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final android.graphics.Path trailPath = new android.graphics.Path();
+    /** 规划器输出轨迹采样点（青色虚线，世界坐标 ENU 米） */
+    private float[] planX, planY;
+    private int planN;
+    private final Paint planPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public PointCloudView(Context context) {
         super(context);
@@ -141,6 +145,13 @@ public class PointCloudView extends View {
         trailPaint.setColor(0xFFFFD166);
         trailPaint.setStrokeJoin(Paint.Join.ROUND);
         trailPaint.setStrokeCap(Paint.Cap.ROUND);
+        planPaint.setStyle(Paint.Style.STROKE);
+        planPaint.setStrokeWidth(dp(4f));
+        planPaint.setColor(0xFF22D3EE);
+        planPaint.setStrokeJoin(Paint.Join.ROUND);
+        planPaint.setStrokeCap(Paint.Cap.ROUND);
+        planPaint.setPathEffect(new android.graphics.DashPathEffect(
+                new float[]{dp(10f), dp(6f)}, 0f));
         wpPaint.setStyle(Paint.Style.FILL);
         wpText.setColor(0xFFFFE58F);
         wpText.setTextSize(dp(12f));
@@ -569,6 +580,34 @@ public class PointCloudView extends View {
         return new float[]{x0, y0};
     }
 
+    /** 规划器输出轨迹采样点（世界坐标 ENU 米），与点云/航点共用同一投影；传 null 清除。 */
+    public void setPlanPath(float[] xs, float[] ys) {
+        planX = xs;
+        planY = ys;
+        planN = xs != null && ys != null ? Math.min(xs.length, ys.length) : 0;
+        invalidate();
+    }
+
+    private void drawPlanPath(Canvas canvas) {
+        if (planN < 2 || cloudXyz == null || cloudN <= 0) return;
+        float[] scratch = new float[2];
+        android.graphics.Path p = new android.graphics.Path();
+        boolean started = false;
+        for (int i = 0; i < planN; i++) {
+            if (!worldToScreen(planX[i], planY[i], 0f, scratch)) {
+                started = false;
+                continue;
+            }
+            if (!started) {
+                p.moveTo(scratch[0], scratch[1]);
+                started = true;
+            } else {
+                p.lineTo(scratch[0], scratch[1]);
+            }
+        }
+        canvas.drawPath(p, planPaint);
+    }
+
     /** 实际飞行轨迹（黄色线，世界坐标 ENU 米），与点云/航点共用同一投影。 */
     public void setFlightTrail(float[] xs, float[] ys) {
         trailX = xs;
@@ -718,6 +757,7 @@ public class PointCloudView extends View {
         }
         // 原点标注：(0,0,0) 固定投影，旋转/缩放不动
         drawFlightTrail(canvas);
+        drawPlanPath(canvas);
         drawWaypoints(canvas);
         drawTfAndDevice(canvas);
         float[] o = new float[2];
