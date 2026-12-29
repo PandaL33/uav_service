@@ -353,7 +353,7 @@ class RobotAppServiceNode(Node):
                                 presets.append({'name': f'A{i}',
                                                 'x': float(w.get('x', 0.0)),
                                                 'y': float(w.get('y', 0.0)),
-                                                'z': float(w.get('z', 30.0))})
+                                                'z': float(w.get('z', 1.0))})
                     except Exception as exc:
                         self.get_logger().warning(f'读取已标注航点失败: {exc}')
             presets_json = json.dumps(presets, ensure_ascii=False)
@@ -400,7 +400,7 @@ class RobotAppServiceNode(Node):
             return False, '格式应为 WAYPT:ADD:<x>:<y>[:<z>]、WAYPT:DEL:<序号> 或 WAYPT:PRESETS'
         try:
             x, y = float(parts[2]), float(parts[3])
-            z = float(parts[4]) if len(parts) > 4 and parts[4] else 30.0
+            z = float(parts[4]) if len(parts) > 4 and parts[4] else 1.0
         except ValueError:
             return False, '航点坐标解析失败'
         md5 = self._pcd_md5()

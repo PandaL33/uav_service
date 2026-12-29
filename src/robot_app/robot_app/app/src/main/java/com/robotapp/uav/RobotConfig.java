@@ -126,7 +126,7 @@ public final class RobotConfig {
     public static boolean USE_MOCK_CLIENT = false;
 
     /* ---------------- 控制参数 ---------------- */
-    public static float TAKEOFF_HEIGHT_M = 30.0f;
+    public static float TAKEOFF_HEIGHT_M = 1.0f;
     /** 现场建任务新航点默认高度（米） */
     public static float DEFAULT_TASK_HEIGHT_M = 3.0f;
     /** 指点飞行高度范围（米），与原型一致 */

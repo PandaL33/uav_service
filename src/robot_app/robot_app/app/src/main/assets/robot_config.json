@@ -26,7 +26,7 @@
     "latencyJumpHoldMs": 1500
   },
   "control": {
-    "takeoffHeightM": 30.0,
+    "takeoffHeightM": 1.0,
     "defaultTaskHeightM": 3.0,
     "navHeightMin": 0,
     "navHeightMax": 200
