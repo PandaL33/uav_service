@@ -37,6 +37,9 @@
 App（MuMu 模拟器等）接入
     enable_app_bridge:=true 时在上述基础上追加：
     - rosbridge_websocket(0.0.0.0:9090) + rosapi_node：App 经 rosbridge WebSocket 接入；
+    - sim_lidar_cloud_bridge : /livox_down/lidar（Gazebo 下视雷达）按 TF 转到 map 系后
+                              发布到 /lio/cloud_world（仿真没有 Super-LIO，按真机话题契约补齐）；
+                              web_pointcloud_bridge / App / robot_app 均无需改话题
     - rkdrone_launch/web_pointcloud_bridge：/lio/cloud_world -> /lio/cloud_world/web_processed；
     - 给 task_dispatcher 进程（含内嵌 robot_app 节点）追加重映射：
         /planning/bspline := <namespace>/planning/bspline（egp 仿真在载具命名空间下发布）
@@ -58,9 +61,10 @@ App（MuMu 模拟器等）接入
     - config.py 业务开关（ROBOT_TYPE=uav、DOCK/MANUAL 关闭）与本场景一致；
       ENABLE_PREFLIGHT_CHECK 跟随 config.py（SITL 也有 battery_status 等话题，
       仿真能复现完整起飞自检序列），需跳过时 `SIM_ENABLE_PREFLIGHT_CHECK=false ros2 launch ...`；
-      sim_paths:=true（默认）时仅覆盖“机载路径/相机/云台”这几个边界项到 /tmp
-      （与离线套件同一注入套路，见 offline_sim/online_sim_bootstrap.py），
-      其余业务代码与真机同源；给 false 则完全原样运行（需本机建好 /home/cat 目录）。
+      sim_paths:=true（默认）时 robot_app 机载路径按真机目录结构映射到当前用户 HOME
+      （/home/cat -> ~，即 ~/slam_data、~/robot_app_data），仅覆盖仿真机没有的相机/云台
+      硬件边界（见 offline_sim/online_sim_bootstrap.py），其余业务代码与真机同源；
+      给 false 则完全原样运行（需本机建好 /home/cat 目录）。
 
 会话为长驻（模拟真机），航线跑完不会自动退出；Ctrl-C 收摊。
 """
@@ -340,6 +344,17 @@ def launch_setup(context, *args, **kwargs):
         except Exception:
             has_rkdrone_launch = False
         if has_rkdrone_launch:
+            app_actions.append(ExecuteProcess(
+                cmd=[python_bin, os.path.join(OFFLINE_DIR, 'sim_lidar_cloud_bridge.py'),
+                     '--src-topic', value_of('lidar_cloud_topic'),
+                     '--dst-topic', '/lio/cloud_world',
+                     '--target-frame', 'map',
+                     '--frame-prefix', prefix.lstrip('/') + '/' if prefix else '',
+                     '--use-sim-time', use_sim_time],
+                output='screen',
+                name='sim_lidar_cloud_bridge',
+                shell=False,
+            ))
             app_actions.append(Node(
                 package='rkdrone_launch',
                 executable='web_pointcloud_bridge',
@@ -428,9 +443,9 @@ def generate_launch_description():
         DeclareLaunchArgument('server_url', default_value=_default('server_url', 'https://test.com:81'),
                               description='服务器URL地址'),
         DeclareLaunchArgument('sim_paths', default_value='true',
-                              description='true=在线节点经 online_sim_bootstrap 把录像/点云/相机等'
-                                          '机载边界路径覆盖到 /tmp（仿真机无 /home/cat，默认推荐）；'
-                                          'false=完全按 config.py 原路径运行（与真机一致，需自建目录）'),
+                              description='true=在线节点经 online_sim_bootstrap 映射 robot_app 机载路径到用户 HOME'
+                                          '并覆盖相机/云台硬件边界；false=完全按 config.py 原路径运行'
+                                          '（需本机自建 /home/cat 目录）'),
         DeclareLaunchArgument('cpu_pin', default_value='',
                               description='可选绑核（如 "0,1,2,3"）；仿真与 Gazebo 同机时建议留空'),
         DeclareLaunchArgument('dispatcher_python', default_value='',
@@ -448,5 +463,7 @@ def generate_launch_description():
                               description='rosbridge WebSocket 端口（App 的 robot_config.json 里 rosbridge.port）'),
         DeclareLaunchArgument('rosbridge_address', default_value='0.0.0.0',
                               description='rosbridge 监听地址（MuMu 经 NAT/端口转发访问时保持 0.0.0.0）'),
+        DeclareLaunchArgument('lidar_cloud_topic', default_value='/livox_down/lidar',
+                              description='仿真雷达点云话题（Gazebo 下视雷达，桥接到 /lio/cloud_world）'),
         OpaqueFunction(function=launch_setup),
     ])
