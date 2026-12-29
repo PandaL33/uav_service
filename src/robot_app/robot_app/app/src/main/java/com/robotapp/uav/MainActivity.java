@@ -3911,15 +3911,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (btnMapMark != null) {
                 ViewParent mp = btnMapMark.getParent();
                 if (mp instanceof ViewGroup) ((ViewGroup) mp).removeView(btnMapMark);
-                // 改为整行紧凑按钮（不再用 121x135 大块白框，避免左侧留下大块空白遮挡地图）
+                // 保持原大按钮尺寸（121x135dp）好按；地图选项页签已去掉整块半透明底板，
+                // 左侧空白区域直接透出地图，不再遮挡
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
-                blp.topMargin = dp(6);
+                        dp(121), dp(135));
+                blp.topMargin = dp(4);
+                blp.gravity = Gravity.END;
                 btnMapMark.setBackgroundResource(R.drawable.bg_btn_white);
                 btnMapMark.setText("记录当前位置");
                 btnMapMark.setTextColor(0xFF475467);
-                btnMapMark.setTextSize(16f);
-                btnMapMark.setPadding(dp(10), 0, dp(10), 0);
+                btnMapMark.setTextSize(15f);
+                btnMapMark.setPadding(dp(8), 0, dp(8), 0);
                 btnMapMark.setGravity(Gravity.CENTER);
                 ((LinearLayout) rightMapSection).addView(btnMapMark, blp);
                 btnMapMark.setVisibility(View.VISIBLE);
@@ -3929,8 +3931,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 ViewParent qp = btnMapWpManage.getParent();
                 if (qp instanceof ViewGroup) ((ViewGroup) qp).removeView(btnMapWpManage);
                 LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
-                mlp.topMargin = dp(6);
+                        dp(121), dp(30));
+                mlp.topMargin = dp(4);
+                mlp.gravity = Gravity.END;
                 ((LinearLayout) rightMapSection).addView(btnMapWpManage, mlp);
             }
         }
