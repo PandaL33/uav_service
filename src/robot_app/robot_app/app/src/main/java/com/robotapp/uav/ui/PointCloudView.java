@@ -495,7 +495,7 @@ public class PointCloudView extends View {
             canvas.drawLine(0, gy, w, gy, gridPaint);
         }
         // seed 演示模式：俯视渲染（缩略图无需交互）
-        float dotR = dp(2.5f);
+        float dotR = dp(1.25f);
         float inset = dp(10);
         for (Pt p : points) {
             float x = inset + p.x * (w - inset * 2);
@@ -741,7 +741,7 @@ public class PointCloudView extends View {
         float cx = viewWidth / 2f + panX;
         float cy = viewHeight / 2f + panY;
         float cwx = centerWorldX(), cwy = centerWorldY();
-        float dotR = dp(2.5f);
+        float dotR = dp(1.25f);
         for (int i = 0; i < cloudN; i++) {
             float x = cloudPts[i * 3] - cwx;
             float y = cloudPts[i * 3 + 1] - cwy;
