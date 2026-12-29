@@ -313,6 +313,29 @@ class PlatformBridge:
         }
 
     @classmethod
+    def _task_content_signature(cls, task):
+        """任务内容签名：用于平台重复下发/重连补发时的去重（忽略 taskId/下发时间）。"""
+        t = task or {}
+        pts = []
+        for p in (t.get('points') or []):
+            if not isinstance(p, dict):
+                continue
+            pts.append([
+                round(float(p.get('x', 0.0) or 0.0), 6),
+                round(float(p.get('y', 0.0) or 0.0), 6),
+                round(float(p.get('height', p.get('z', 0.0)) or 0.0), 3),
+                round(float(p.get('w', p.get('d', 0.0)) or 0.0), 3),
+            ])
+        key = {
+            'kind': t.get('task_kind') or ('buildmap' if t.get('buildMap') else 'cruise'),
+            'name': str(t.get('name') or t.get('taskName') or '').strip(),
+            'map': str(t.get('map') or t.get('mapName') or '').strip(),
+            'mapFileId': str(t.get('mapFileId') or '').strip(),
+            'points': pts,
+        }
+        return json.dumps(key, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+    @classmethod
     def _upgrade_app_task(cls, task):
         """兼容升级旧版平台任务投影：旧格式 points 为 ENU 米 {x,y,z,d}，补齐 App 字段。"""
         t = dict(task or {})
@@ -404,6 +427,15 @@ class PlatformBridge:
                 deleted.discard(task_id)
                 self._write_deleted_locked(deleted)
             catalog = self._read_catalog()
+            sig = self._task_content_signature(app_task)
+            # 平台重连补发/重复下发同一内容但换了 taskId：只保留最新一条，避免 App 列表重复
+            for old_id, old_rec in list(catalog.items()):
+                if str(old_id) == task_id or not isinstance(old_rec, dict):
+                    continue
+                old_app = old_rec.get('app_task') or {}
+                if self._task_content_signature(old_app) == sig:
+                    catalog.pop(old_id, None)
+                    logger.info(f'平台任务去重：{task_id} 与 {old_id} 内容相同，替换旧记录')
             catalog[task_id] = {
                 'taskId': task_id,
                 'mapFileId': body.get('mapFileId', ''),
@@ -537,17 +569,33 @@ class PlatformBridge:
             try:
                 data = json.loads(path.read_text(encoding='utf-8'))
                 if isinstance(data, list):
-                    local_tasks = [t for t in data
-                                   if isinstance(t, dict) and t.get('source') != 'platform']
+                    local_tasks = []
+                    local_ids = set()
+                    for t in data:
+                        if not isinstance(t, dict) or t.get('source') == 'platform':
+                            continue
+                        tid = str(t.get('id') or '').strip()
+                        if tid and tid in local_ids:
+                            continue
+                        if tid:
+                            local_ids.add(tid)
+                        local_tasks.append(t)
             except Exception:
                 local_tasks = []
         platform_tasks = []
+        platform_ids = set()
+        platform_sigs = set()
         deleted_ids = self._read_deleted_locked()
         for tid, rec in catalog.items():
-            if str(tid) in deleted_ids:
+            tid = str(tid)
+            if tid in deleted_ids:
                 continue
             app_task = rec.get('app_task') or {}
             t = self._upgrade_app_task(app_task)
+            # 同一内容平台重复下发/历史遗留不同 taskId：列表中只保留一条
+            sig = self._task_content_signature(t)
+            if sig in platform_sigs:
+                continue
             # 每个任务记录自身关联地图 MD5，App 查看详情时按任务加载对应点云地图；
             # 明确关联的地图已从本地地图库删除时隐藏该任务，不能回退成当前地图导致加载错图
             resolved = self._resolve_task_map_md5(rec)
@@ -560,6 +608,8 @@ class PlatformBridge:
                     continue
                 resolved = md5
             t['map_md5'] = resolved
+            platform_sigs.add(sig)
+            platform_ids.add(str(t.get('id') or tid))
             platform_tasks.append(t)
         # 平台离线建图任务（BuildMap）同步到 App 任务列表
         try:
@@ -567,9 +617,17 @@ class PlatformBridge:
                 if rec.get('source') == 'platform':
                     if str(rec.get('task_id', '')) in deleted_ids:
                         continue
-                    platform_tasks.append(self._offline_build_task_to_app(rec, md5))
+                    bt = self._offline_build_task_to_app(rec, md5)
+                    bsig = self._task_content_signature(bt)
+                    if bsig in platform_sigs:
+                        continue
+                    platform_sigs.add(bsig)
+                    platform_ids.add(str(bt.get('id') or ''))
+                    platform_tasks.append(bt)
         except Exception as e:
             logger.warning(f'同步离线建图任务到 App 失败: {e}')
+        local_tasks = [t for t in local_tasks
+                       if str(t.get('id') or '').strip() not in platform_ids]
         merged = platform_tasks + local_tasks
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = str(path) + '.tmp'
