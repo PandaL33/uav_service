@@ -274,10 +274,14 @@ class SimSubprocess:
 # robot_app（App 链路内嵌节点）仿真桩：systemd 假状态机 + 机载路径覆盖到 /tmp
 # --------------------------------------------------------------------------------------
 
-# robot_app/config.py 的机载路径（/home/cat/...）在仿真机上不存在且无写权限，统一改到 /tmp
+# robot_app/config.py 的机载路径（/home/cat/...）在仿真机上不存在且无写权限，统一改到 /tmp；
+# 例外：PCD_FILE_PATH 必须与 task_dispatcher MapManager 一致（~/slam_data/3d_map/3dmap.pcd），
+# 否则平台任务下载/切换地图后平台桥取不到当前地图 MD5，平台任务无法归档并投影到 App 任务列表。
 SIM_ROBOT_APP_ROOT = '/tmp/uav_offline_sim/robot_app'
+SIM_PLATFORM_PCD_PATH = os.path.join(
+    os.path.expanduser('~'), 'slam_data', '3d_map', '3dmap.pcd')
 SIM_ROBOT_APP_CONFIG_OVERRIDES: Dict[str, Any] = {
-    'PCD_FILE_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/3d_map/3dmap.pcd',
+    'PCD_FILE_PATH': SIM_PLATFORM_PCD_PATH,
     'MAP_PCD_RAW_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/pcd/test.pcd',
     'MAP_PCD_COMPRESS_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/pcd/test_compress.pcd',
     'MAP_PNG_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/map.png',
@@ -440,6 +444,7 @@ def install_robot_app_sim_stubs() -> SimSystemdState:
     """
     for sub in ('slam_data/3d_map', 'slam_data/pcd/PCD', 'robot_app_data/buildmap'):
         os.makedirs(os.path.join(SIM_ROBOT_APP_ROOT, sub), exist_ok=True)
+    os.makedirs(os.path.dirname(SIM_PLATFORM_PCD_PATH), exist_ok=True)
 
     from task_dispatcher.robot_app import config as ra_config
 
