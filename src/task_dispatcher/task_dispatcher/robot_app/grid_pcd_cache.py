@@ -65,7 +65,6 @@ class GridPcdCache:
         self._eff_cell = cell     # 当前生效体素（点数超上限时自动放大）
         self._last_parse = 0.0
         self._parse_skipped = 0   # 大帧限频丢弃的帧数（仅用于诊断）
-        self._log_seq = 0
         self._publishing = False  # 防止并发发布导致块序交错
         self._have_data = threading.Event()
 
@@ -140,11 +139,6 @@ class GridPcdCache:
             total = len(self._voxels)
         self._last_error = ''
         self._have_data.set()
-        self._log_seq += 1
-        if self._log_seq % 20 == 1:
-            self.node.get_logger().info(
-                f'已采点云已缓存: 本帧原始 {raw_n} 点 / 新增 {added} 点 -> '
-                f'累计 {total} 点 -> {TOPIC_GRID_PCD_SRC}')
 
     def _merge(self, pts):
         """按生效体素并入累计点云；超过上限时放大体素重新网格化。"""
@@ -223,7 +217,6 @@ class GridPcdCache:
             self._voxels = {}
             self._eff_cell = self.cell
         self._parse_skipped = 0
-        self._log_seq = 0
         self._have_data.clear()
         self.node.get_logger().info('已采点云缓存已清空')
 
@@ -318,8 +311,6 @@ class GridPcdCache:
                 self.grid_pcd_pub.publish(
                     String(data=json.dumps({'t': 'c', 'i': ci, 'p': flat})))
                 time.sleep(0.05)  # 块间限速，避免突发挤占 WiFi 链路
-            self.node.get_logger().info(
-                f'已采点云已发布: {chunks} 块 / {n} 点 -> {TOPIC_GRID_PCD}')
             return n
         finally:
             with self._lock:
