@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sim_support  # noqa: E402
 
 sim_support.bootstrap_sys_path()
+sim_support.install_gpiod_sim_stub()
 
 
 def _ensure_ffmpeg_on_path() -> str:
@@ -150,6 +151,15 @@ if os.environ.get('SIM_VIDEO_DEBUG', '').lower() in ('1', 'true', 'yes'):
 import task_dispatcher.cruise_uav_task_manager as cruise_module  # noqa: E402
 
 cruise_module.subprocess = sim_support.SimSubprocess()
+
+# robot_app（App 链路内嵌节点）边界桩：机载点云/任务路径改到 /tmp，systemd 启停走假
+# 状态机，避免仿真机无 systemd/无 /home/cat 时 App 的 SERVICE/MAP/NAV 指令阻塞或报错。
+# 必须在首次 import task_dispatcher.robot_app.* 之前安装（service_node 顶层绑定了函数）。
+try:
+    sim_support.install_robot_app_sim_stubs()
+except Exception as exc:  # 接口包缺失时与 task_dispatcher_node 内嵌节点降级保持一致
+    print(f'[online_sim_bootstrap] 警告：robot_app 仿真桩安装失败({exc})，App 链路可能不可用',
+          flush=True)
 
 from task_dispatcher.task_dispatcher_node import main  # noqa: E402
 

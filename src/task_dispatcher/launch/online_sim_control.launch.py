@@ -32,6 +32,20 @@
                               仿真侧同时把 CODEC 从 h265 改为 h264 透传（x86 无 h264_rkmpp），
                               并让在线节点的 ffmpeg 调用优先命中 venv 的 imageio-ffmpeg
     - task_dispatcher_node  : 在线节点本体；/fmu 绝对话题经 remap 指向载具命名空间
+                              （内含 robot_app 服务节点，App 的 /robot_app/* 接口由它提供）
+
+App（MuMu 模拟器等）接入
+    enable_app_bridge:=true 时在上述基础上追加：
+    - rosbridge_websocket(0.0.0.0:9090) + rosapi_node：App 经 rosbridge WebSocket 接入；
+    - rkdrone_launch/web_pointcloud_bridge：/lio/cloud_world -> /lio/cloud_world/web_processed；
+    - 给 task_dispatcher 进程（含内嵌 robot_app 节点）追加重映射：
+        /planning/bspline := <namespace>/planning/bspline（egp 仿真在载具命名空间下发布）
+        /rkdrone/cmd       := /rkdrone/<ns>/cmd（仿真 communication 服务带载具后缀）
+    robot_app 的机载路径与 systemd 启停由 online_sim_bootstrap 的仿真桩接管
+    （见 sim_support.install_robot_app_sim_stubs），需 sim_paths:=true 且走 venv/bootstrap 运行。
+    示例：
+      ros2 launch task_dispatcher online_sim_control.launch.py enable_app_bridge:=true \
+          robot_sn:=UAV_SIM_01 mqtt_topic:=/UAV/UAV_SIM_01/dn
 
 真机差异与风险（重要）
     - MQTT/注册/上报全部真实：平台会把这台“仿真机”当成在线设备并可派单，
@@ -53,6 +67,8 @@
 
 import os
 import shutil
+import socket
+import subprocess
 import sys
 
 from launch import LaunchDescription
@@ -108,6 +124,42 @@ def _find_mediamtx(explicit: str) -> str:
     return ''
 
 
+def _python_has_online_deps(python_path: str) -> bool:
+    """检查解释器能否直接跑在线 task_dispatcher（缺 .venv 时兜底探测系统 python3）。"""
+    if not python_path or not os.path.isfile(python_path):
+        return False
+    try:
+        proc = subprocess.run(
+            [python_path, '-c',
+             'import rclpy, paho.mqtt.client, cv2, numpy, requests'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=8, check=False,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def _port_in_use(port: int) -> bool:
+    """检测本机 port 是否已被监听（先试连接，再试绑定）。"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(0.3)
+        if s.connect_ex(('127.0.0.1', port)) == 0:
+            return True
+    finally:
+        s.close()
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(('0.0.0.0', port))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
+
+
 def launch_setup(context, *args, **kwargs):
     def value_of(name: str) -> str:
         return LaunchConfiguration(name).perform(context)
@@ -119,6 +171,10 @@ def launch_setup(context, *args, **kwargs):
     python_bin = value_of('python_bin') or _default_python()
     use_sim_time = value_of('use_sim_time')
     remap_pairs = sim_support.fmu_remap_tuples(namespace)
+    enable_app_bridge = value_of('enable_app_bridge').lower() == 'true'
+    if enable_app_bridge:
+        # robot_app 内嵌节点（同进程）需要的额外重映射：规划轨迹话题、通信命令服务
+        remap_pairs = remap_pairs + sim_support.robot_app_remap_tuples(namespace)
 
     # 1) 位姿桥：仿真没有激光定位，用 odom 真值发在线链路认的 /pcl_pose
     pose_bridge = ExecuteProcess(
@@ -189,11 +245,22 @@ def launch_setup(context, *args, **kwargs):
     explicit_py = value_of('dispatcher_python').strip()
     cpu_pin = value_of('cpu_pin').strip()
     venv_py = os.path.join(REPO_ROOT, 'uav_service', '.venv', 'bin', 'python3')
-    # 包内模块目录（task_dispatcher/）与其父目录（src/task_dispatcher/）
-    mod_dir = os.path.normpath(os.path.join(LAUNCH_DIR, '..', 'task_dispatcher'))
+    # 包内模块目录（task_dispatcher/）与其父目录（其父级）；
+    # 由 OFFLINE_DIR 反推，兼容源码树与 copy 安装（share/task_dispatcher/offline_sim）
+    mod_dir = os.path.normpath(os.path.join(OFFLINE_DIR, '..'))
     pkg_root = os.path.normpath(os.path.join(mod_dir, '..'))
     node_script = os.path.join(mod_dir, 'task_dispatcher_node.py')
-    use_venv_runner = os.path.isfile(venv_py) if not explicit_py else os.path.isfile(explicit_py)
+    bootstrap_script = os.path.join(OFFLINE_DIR, 'online_sim_bootstrap.py')
+    runner_py = explicit_py
+    if not runner_py and os.path.isfile(venv_py):
+        runner_py = venv_py
+    if not runner_py:
+        # 无离线 venv 时探测系统 python3：依赖齐全则同样直跑源码，
+        # 使 online_sim_bootstrap 的 robot_app 仿真桩在 x86 仿真机生效
+        system_py = shutil.which('python3') or ''
+        if _python_has_online_deps(system_py):
+            runner_py = system_py
+    use_venv_runner = bool(runner_py) and os.path.isfile(runner_py)
     # sim_paths=true（默认）：venv 分支经 online_sim_bootstrap 起节点——只把录像/点云
     # 路径与相机/云台 URL 这几个边界项按离线同款方式覆盖到 /tmp（仿真机没有
     # config.py 里写死的机载 /home/cat，构造 RtspRecordManager 会直接崩）；
@@ -201,9 +268,8 @@ def launch_setup(context, *args, **kwargs):
     # 两种模式的业务代码完全同一份 task_dispatcher_node.py。
     sim_paths = value_of('sim_paths').lower() == 'true'
     if use_venv_runner:
-        py = explicit_py or venv_py
-        runner_script = (os.path.join(mod_dir, 'offline_sim', 'online_sim_bootstrap.py')
-                         if sim_paths else node_script)
+        py = runner_py
+        runner_script = (bootstrap_script if sim_paths else node_script)
         cmd = [py, runner_script, '--ros-args']
         for key, val in dispatcher_params.items():
             cmd += ['-p', f'{key}:={val}']
@@ -220,7 +286,7 @@ def launch_setup(context, *args, **kwargs):
             cmd = ['bash', '-c', f'taskset -c {cpu_pin} ' + ' '.join(f"'{a}'" for a in cmd)]
         dispatcher = ExecuteProcess(cmd=cmd, output='screen', name='task_dispatcher_node',
                                     additional_env=extra_env, shell=False)
-        runner_desc = f'venv 直跑源码 {py}' + ('（边界路径覆盖到 /tmp）' if sim_paths else '（config 原路径）')
+        runner_desc = f'Python 直跑源码 {py}' + ('（边界路径覆盖到 /tmp）' if sim_paths else '（config 原路径）')
     else:
         node_kwargs = dict(
             package='task_dispatcher',
@@ -237,11 +303,62 @@ def launch_setup(context, *args, **kwargs):
 
     video_injected = enable_rtsp and use_venv_runner and sim_paths
     video_desc = f'相机={rtsp_url}' if enable_rtsp else '相机关闭'
+
+    # 5) App 接入（MuMu 模拟器）：rosbridge + rosapi + 实时点云桥
+    app_actions = []
+    rosbridge_port = int(value_of('rosbridge_port'))
+    if enable_app_bridge:
+        rosbridge_addr = value_of('rosbridge_address')
+        sim_time_bool = use_sim_time.lower() == 'true'
+        if _port_in_use(rosbridge_port):
+            app_actions.append(LogInfo(
+                msg=f'[app] 端口 {rosbridge_port} 已被占用（如 web_service 已起 rosbridge），'
+                    '跳过 rosbridge_websocket'))
+        else:
+            app_actions.append(Node(
+                package='rosbridge_server',
+                executable='rosbridge_websocket',
+                name='rosbridge_websocket',
+                output='screen',
+                parameters=[{
+                    'use_sim_time': sim_time_bool,
+                    'port': rosbridge_port,
+                    'address': rosbridge_addr,
+                }],
+            ))
+        app_actions.append(Node(
+            package='rosapi',
+            executable='rosapi_node',
+            name='rosapi_node',
+            output='screen',
+            parameters=[{'use_sim_time': sim_time_bool}],
+        ))
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            get_package_share_directory('rkdrone_launch')
+            has_rkdrone_launch = True
+        except Exception:
+            has_rkdrone_launch = False
+        if has_rkdrone_launch:
+            app_actions.append(Node(
+                package='rkdrone_launch',
+                executable='web_pointcloud_bridge',
+                name='web_pointcloud_bridge',
+                output='screen',
+                parameters=[{'use_sim_time': sim_time_bool}],
+            ))
+        else:
+            app_actions.append(LogInfo(
+                msg='[app] 未安装 rkdrone_launch（缺 web_pointcloud_bridge）：App 的实时/已采点云'
+                    '（/lio/cloud_world/web_processed）不可用，请先构建 rkdrone_launch；'
+                    'rosbridge/任务/遥测链路不受影响'))
+
     print(f'[online_sim_control] 载具命名空间={prefix or "(无)"} 位姿来源={truth_odom} -> /pcl_pose '
           f'fmu重映射={len(remap_pairs)}条 MQTT={value_of("mqtt_broker")}:{value_of("mqtt_port")} '
           f'sn={value_of("robot_sn")} 节点运行方式={runner_desc} '
           f'视频={video_desc}({"已注入" if video_injected else "未注入配置"}) '
-          f'mediamtx={"已找到" if mediamtx_bin else "未找到"}')
+          f'mediamtx={"已找到" if mediamtx_bin else "未找到"} '
+          f'App桥接={"开启" if enable_app_bridge else "关闭"}(rosbridge={rosbridge_port})')
 
     actions = [
         LogInfo(msg='在线仿真控制：task_dispatcher 按原始配置真连平台 MQTT，平台会把本仿真机'
@@ -252,11 +369,17 @@ def launch_setup(context, *args, **kwargs):
             msg='enable_rtsp_camera=true 但视频配置未注入在线节点：需要存在离线 venv'
                 '（或 dispatcher_python 指定解释器）且 sim_paths:=true；否则节点仍用 config.py 的'
                 ' CAMERA01_URL/CODEC=h265，平台会显示相机离线、点播推流失败'))
+    if enable_app_bridge and not (use_venv_runner and sim_paths):
+        actions.append(LogInfo(
+            msg='enable_app_bridge=true 但内嵌 robot_app 的仿真桩仅在 sim_paths:=true 且走离线 venv'
+                '（或 dispatcher_python）运行 online_sim_bootstrap 时安装；当前可能因无 systemd/无'
+                ' /home/cat 导致 App 的启停/建图/任务保存失败'))
     if value_of('enable_pose_bridge').lower() == 'true':
         actions.append(pose_bridge)
     if value_of('enable_command_bridge').lower() == 'true':
         actions.append(command_bridge)
     actions.extend(rtsp_actions)
+    actions.extend(app_actions)
     actions.append(dispatcher)
     return actions
 
@@ -316,5 +439,14 @@ def generate_launch_description():
                                           '否则用 colcon 安装入口（与真机一致）；也可显式给解释器路径'),
         DeclareLaunchArgument('python_bin', default_value='',
                               description='运行桥节点的 python，留空自动优先 rkdrone_third_party_pkgs/uav_service/.venv'),
+        DeclareLaunchArgument('enable_app_bridge', default_value='false',
+                              description='是否同时启动 App（MuMu 模拟器）接入组件：rosbridge_websocket/'
+                                          'rosapi_node（端口见 rosbridge_port）、rkdrone_launch/'
+                                          'web_pointcloud_bridge，并给内嵌 robot_app 追加 /planning/bspline '
+                                          '与 /rkdrone/cmd 重映射'),
+        DeclareLaunchArgument('rosbridge_port', default_value='9090',
+                              description='rosbridge WebSocket 端口（App 的 robot_config.json 里 rosbridge.port）'),
+        DeclareLaunchArgument('rosbridge_address', default_value='0.0.0.0',
+                              description='rosbridge 监听地址（MuMu 经 NAT/端口转发访问时保持 0.0.0.0）'),
         OpaqueFunction(function=launch_setup),
     ])

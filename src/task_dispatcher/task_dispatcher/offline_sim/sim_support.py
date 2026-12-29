@@ -51,6 +51,16 @@ def bootstrap_sys_path() -> None:
     for p in (MOD_ROOT, PKG_ROOT):
         if p not in sys.path:
             sys.path.insert(0, p)
+    # copy 安装（share/task_dispatcher/offline_sim）时包本体位于 site-packages，
+    # 包内混用的顶层导入（如 `from uav_command_sender import ...`）需要包目录也在 sys.path
+    try:
+        import task_dispatcher as _td_pkg
+        for p in list(getattr(_td_pkg, '__path__', []) or []):
+            rp = os.path.realpath(p)
+            if os.path.isdir(rp) and rp not in sys.path:
+                sys.path.append(rp)
+    except Exception:
+        pass
 
 
 # --------------------------------------------------------------------------------------
@@ -261,6 +271,213 @@ class SimSubprocess:
 
 
 # --------------------------------------------------------------------------------------
+# robot_app（App 链路内嵌节点）仿真桩：systemd 假状态机 + 机载路径覆盖到 /tmp
+# --------------------------------------------------------------------------------------
+
+# robot_app/config.py 的机载路径（/home/cat/...）在仿真机上不存在且无写权限，统一改到 /tmp
+SIM_ROBOT_APP_ROOT = '/tmp/uav_offline_sim/robot_app'
+SIM_ROBOT_APP_CONFIG_OVERRIDES: Dict[str, Any] = {
+    'PCD_FILE_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/3d_map/3dmap.pcd',
+    'MAP_PCD_RAW_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/pcd/test.pcd',
+    'MAP_PCD_COMPRESS_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/pcd/test_compress.pcd',
+    'MAP_PNG_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/map.png',
+    'TASKS_FILE': f'{SIM_ROBOT_APP_ROOT}/robot_app_data/tasks.json',
+    'WAYPOINT_DATA_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data',
+    'TASKS_DATA_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data',
+    'BUILD_MAP_ARCHIVE_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data/buildmap',
+    'BUILD_MAP_FRAGMENT_DIR': f'{SIM_ROBOT_APP_ROOT}/slam_data/pcd/PCD',
+    'MAP_DATA_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data',
+    'MAP_JSON_PATH': f'{SIM_ROBOT_APP_ROOT}/robot_app_data/map.json',
+    'PCD_ARCHIVE_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data',
+    'AVOID_CONFIG_PATH': f'{SIM_ROBOT_APP_ROOT}/robot_app_data/avoidance.json',
+}
+
+
+class SimSystemdState:
+    """仿真 systemd 状态机：robot_app 的启停/状态查询只维护假状态，不真调 systemctl。
+
+    初始状态：microxrce-agent / ego_planner 由 demo launch 常驻（视为运行）；
+    cam_control 取决于仿真相机推流是否注入（SIM_CAMERA01_URL 非空）；
+    build_map_drone 默认停止（对应导轨采集服务未启动）。
+    """
+
+    def __init__(self, initial_active: Optional[Dict[str, bool]] = None):
+        self._lock = threading.Lock()
+        defaults = {
+            'microxrce-agent': True,
+            'ego_planner': True,
+            'cam_control': bool(os.environ.get('SIM_CAMERA01_URL', '').strip()),
+            'build_map_drone': False,
+        }
+        if initial_active:
+            defaults.update(initial_active)
+        self._states = {self._key(u): bool(a) for u, a in defaults.items()}
+
+    @staticmethod
+    def _key(unit: str) -> str:
+        key = (unit or '').strip().lower()
+        return key[:-8] if key.endswith('.service') else key
+
+    def is_active(self, unit: str) -> bool:
+        with self._lock:
+            return bool(self._states.get(self._key(unit), False))
+
+    def unit_state(self, unit: str) -> str:
+        return 'active' if self.is_active(unit) else 'inactive'
+
+    def state_code(self, unit: str) -> int:
+        return 1 if self.is_active(unit) else 0
+
+    def snapshot(self) -> Dict[str, bool]:
+        with self._lock:
+            return dict(self._states)
+
+    def systemctl(self, action: str, unit: str, timeout: Optional[float] = None) -> Tuple[bool, str]:
+        action = (action or '').strip().lower()
+        key = self._key(unit)
+        if action in ('is-active', 'status'):
+            state = self.unit_state(key)
+            return state == 'active', state
+        if action in ('start', 'restart', 'reload', 'reload-or-restart'):
+            with self._lock:
+                self._states[key] = True
+            logger.info('[仿真 systemd] %s %s -> active（仅更新假状态）', action, key)
+            return True, '%s %s 成功（仿真桩）' % (action, key)
+        if action == 'stop':
+            with self._lock:
+                self._states[key] = False
+            logger.info('[仿真 systemd] %s %s -> inactive（仅更新假状态）', action, key)
+            return True, '%s %s 成功（仿真桩）' % (action, key)
+        if action in ('enable', 'disable'):
+            return True, '%s %s 已忽略（仿真桩）' % (action, key)
+        return False, '仿真桩不支持的操作: %s %s' % (action, key)
+
+
+class SimRobotAppSubprocess:
+    """替换 robot_app 各模块内的 subprocess 名字：systemctl 走假状态机，其余命令跳过。"""
+
+    CompletedProcess = SimCompletedProcess
+
+    def __init__(self, systemd_state: SimSystemdState):
+        self._state = systemd_state
+
+    @staticmethod
+    def _parse_systemctl(cmd: Any):
+        try:
+            parts = [str(c) for c in cmd] if isinstance(cmd, (list, tuple)) else str(cmd).split()
+        except Exception:
+            return None
+        if 'systemctl' not in parts:
+            return None
+        rest = parts[parts.index('systemctl') + 1:]
+        args = [p for p in rest if not p.startswith('-')]
+        if not args:
+            return None
+        return args[0], (args[1] if len(args) > 1 else '')
+
+    def run(self, cmd: Any, *args, **kwargs) -> SimCompletedProcess:
+        parsed = self._parse_systemctl(cmd)
+        if parsed is None:
+            logger.info('[仿真] 跳过 robot_app 子进程: %s', cmd)
+            return SimCompletedProcess()
+        ok, message = self._state.systemctl(*parsed)
+        proc = SimCompletedProcess()
+        proc.returncode = 0 if ok else 1
+        proc.stdout = message if parsed[0] in ('is-active', 'status') else ''
+        proc.stderr = ''
+        return proc
+
+    def Popen(self, cmd: Any, *args, **kwargs) -> SimPopen:
+        parsed = self._parse_systemctl(cmd)
+        if parsed is not None:
+            self._state.systemctl(*parsed)
+        logger.info('[仿真] 跳过 robot_app 进程调用: %s', cmd)
+        return SimPopen(cmd)
+
+    def check_output(self, cmd: Any, *args, **kwargs) -> bytes:
+        parsed = self._parse_systemctl(cmd)
+        if parsed is not None:
+            return self._state.unit_state(parsed[1]).encode()
+        logger.info('[仿真] 跳过 robot_app 命令输出: %s', cmd)
+        return b''
+
+
+def install_gpiod_sim_stub() -> None:
+    """x86 仿真机通常无 python3-libgpiod：在线 node 模块级 `import gpiod` 需要占位。
+
+    仅占位 import；仿真里 GPIO 控制无实际硬件，调用时抛异常被在线代码捕获记日志。
+    """
+    if 'gpiod' in sys.modules:
+        return
+    try:
+        import gpiod  # noqa: F401
+        return
+    except Exception:
+        pass
+    import types
+
+    mod = types.ModuleType('gpiod')
+
+    class Chip:
+        OPEN_BY_NUMBER = 0
+
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError('仿真环境无 GPIO 硬件')
+
+    mod.Chip = Chip
+    mod.LINE_REQ_DIR_OUT = 0
+    sys.modules['gpiod'] = mod
+    logger.info('已安装 gpiod 仿真占位（x86 无 libgpiod）')
+
+
+def install_robot_app_sim_stubs() -> SimSystemdState:
+    """安装 robot_app（App 链路）仿真桩；必须在首次 import task_dispatcher.robot_app.* 前调用。
+
+    - robot_app.config 机载路径覆盖到 /tmp；
+    - systemd_utils 的 systemctl/unit_state/state_code/is_active 换成假状态机；
+    - robot_app 三处模块级 subprocess（service_node/cruise_manager/mapping_manager）
+      换成 SimRobotAppSubprocess。
+    """
+    for sub in ('slam_data/3d_map', 'slam_data/pcd/PCD', 'robot_app_data/buildmap'):
+        os.makedirs(os.path.join(SIM_ROBOT_APP_ROOT, sub), exist_ok=True)
+
+    from task_dispatcher.robot_app import config as ra_config
+
+    for key, value in SIM_ROBOT_APP_CONFIG_OVERRIDES.items():
+        if not hasattr(ra_config, key):
+            logger.warning('robot_app 配置缺少字段 %s（忽略）', key)
+            continue
+        old = getattr(ra_config, key)
+        setattr(ra_config, key, value)
+        if old != value:
+            logger.info('仿真 robot_app 配置覆盖: %s: %r -> %r', key, old, value)
+
+    state = SimSystemdState()
+    from task_dispatcher.robot_app import systemd_utils
+
+    systemd_utils.systemctl = state.systemctl
+    systemd_utils.unit_state = state.unit_state
+    systemd_utils.state_code = state.state_code
+    systemd_utils.is_active = state.is_active
+
+    import task_dispatcher.robot_app.cruise_manager as cruise_mod
+    import task_dispatcher.robot_app.mapping_manager as mapping_mod
+    import task_dispatcher.robot_app.robot_app_service_node as service_mod
+
+    proxy = SimRobotAppSubprocess(state)
+    for mod in (cruise_mod, mapping_mod, service_mod):
+        mod.subprocess = proxy
+    # robot_app_service_node 顶层 `from .systemd_utils import ...` 是导入时绑定的，
+    # 若模块在打桩前已被导入，需同步替换它命名空间里的函数引用
+    service_mod.state_code = state.state_code
+    service_mod.systemctl = state.systemctl
+    service_mod.unit_state = state.unit_state
+
+    logger.info('robot_app 仿真桩已安装: systemd 假状态=%s', state.snapshot())
+    return state
+
+
+# --------------------------------------------------------------------------------------
 # 话题 / 命名空间 / 重映射：单一事实来源
 # --------------------------------------------------------------------------------------
 
@@ -319,6 +536,25 @@ def fmu_remap_cli_args(namespace: str) -> List[str]:
     for src, dst in fmu_remap_tuples(namespace):
         args += ['--remap', f'{src}:={dst}']
     return args
+
+
+def robot_app_remap_tuples(namespace: str) -> List[Tuple[str, str]]:
+    """robot_app（App 链路内嵌节点）需要的额外重映射。
+
+    - /planning/bspline：真机根名，仿真 ego_planner 发布在载具命名空间下；
+    - /rkdrone/cmd：真机根名，仿真 multirotor_communication 的 RKDroneCmd 服务带载具后缀。
+    """
+    prefix = ns_prefix(namespace)
+    if not prefix:
+        return []
+    rules: List[Tuple[str, str]] = [
+        ('/planning/bspline', f'{prefix}/planning/bspline'),
+        ('/ego_planner_node/set_parameters', f'{prefix}/ego_planner_node/set_parameters'),
+    ]
+    service = cmd_service_name(namespace)
+    if service != '/rkdrone/cmd':
+        rules.append(('/rkdrone/cmd', service))
+    return rules
 
 
 def parse_remaps(items: List[str]) -> List[Tuple[str, str]]:
