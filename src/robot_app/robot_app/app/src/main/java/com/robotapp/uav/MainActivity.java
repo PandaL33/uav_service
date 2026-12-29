@@ -2111,13 +2111,18 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (btnDetail != null) btnDetail.setText("查看详情");
             // 平台下发巡航任务与本地任务一致：App 可离线执行和停止（联网时平台仍可下发/同步）
             btnTaskStart.setText("开始任务");
+            boolean abnormal = "异常".equals(t.status);
             btnTaskStart.setVisibility(running ? View.GONE : View.VISIBLE);
-            btnTaskStop.setVisibility(running ? View.VISIBLE : View.GONE);
-            // 执行中的任务禁止删除，避免机载仍在执行而 App 丢失记录
+            // 异常任务可能机载仍在执行（如航点重试/未起飞等待），必须保留「终止」入口
+            btnTaskStop.setVisibility((running || abnormal) ? View.VISIBLE : View.GONE);
+            // 执行中/异常时禁止删除，避免机载仍在执行而 App 丢失记录
             if (btnTaskDelete != null) {
-                btnTaskDelete.setVisibility(!running ? View.VISIBLE : View.GONE);
+                btnTaskDelete.setVisibility((!running && !abnormal) ? View.VISIBLE : View.GONE);
             }
-            if (t.platform) {
+            if (abnormal) {
+                detailHint.setText("任务状态异常：如机载仍在执行，可点击「终止」下发停止");
+                detailHint.setVisibility(View.VISIBLE);
+            } else if (t.platform) {
                 detailHint.setText(t.buildMap
                         ? "平台建图任务：选择本地已建地图上传（可多任务共用）"
                         : "平台下发任务：可离线在 App 执行与停止");
@@ -5495,13 +5500,18 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             clearEgoRouteOnViews();
             syncWaypointsToCloud();
             leaveAutoAfterTask();
-        } else if ("ABORTED".equals(e)
-                || "REJECTED".equals(e) || "GOAL_UNREACHABLE".equals(e)) {
+        } else if ("ABORTED".equals(e) || "REJECTED".equals(e)) {
             task.status = "异常";
             task.paused = false;
             clearEgoRouteOnViews();
             syncWaypointsToCloud();
             leaveAutoAfterTask();
+        } else if ("GOAL_UNREACHABLE".equals(e)) {
+            // 航点级非终态：编排层可能仍在重试/跳过该航点，不能把执行中的任务误判为异常，
+            // 保持执行中以便任务页/执行详情始终提供「终止」按钮
+            task.status = "执行中";
+            task.paused = false;
+            showTaskWaypointsOnCloud(task);
         } else if ("STARTED".equals(e) || "ACCEPTED".equals(e)
                 || "IN_PROGRESS".equals(e) || "RESUMED".equals(e)) {
             task.status = "执行中";

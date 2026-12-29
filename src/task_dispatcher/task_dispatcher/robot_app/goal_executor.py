@@ -51,6 +51,10 @@ class GoalExecutor:
         self._planner_unreach_t = None
         self._last_obstacle_ts = 0.0
         self._unreach_dedup_win = 2.0
+        # 起桨/离地宽限：PX4 在起飞指令受理时就置 takeoff_time，
+        # 此时 may 尚未离地，不能立刻计入航点停滞
+        self._stall_takeoff_ref = None
+        self._stall_takeoff_grace_until = 0.0
         self.node.create_subscription(
             String, '/mission_event', self._mission_event_cb, 10)
 
@@ -134,8 +138,15 @@ class GoalExecutor:
                     return {'success': True,
                             'message': f'到达目标点(x={x}, y={y}, z={z}, d={d})'}
 
-                # 起飞前不累计停滞（起桨/离地阶段静止属正常），持续重发目标点
-                if not self.telemetry.is_airborne():
+                # 起飞前不累计停滞（起桨/离地阶段静止属正常），持续重发目标点；
+                # 新起飞指令受理后再给离地宽限，避免尚未离地就判停滞
+                airborne = self.telemetry.is_airborne()
+                if airborne:
+                    takeoff_t, _ = self.telemetry.get_takeoff_time_and_arming_state()
+                    if takeoff_t != self._stall_takeoff_ref:
+                        self._stall_takeoff_ref = takeoff_t
+                        self._stall_takeoff_grace_until = time.time() + 15.0
+                if not airborne or time.time() < self._stall_takeoff_grace_until:
                     stall_accum = 0.0
                     last_dist = self._target_dist(x, y, z)
                     last_sample_t = time.time()
@@ -156,10 +167,11 @@ class GoalExecutor:
                     if stall_accum >= STALL_TIME_LIMIT:
                         logger.error(f'航点停滞 {stall_accum:.1f}s 无推进，判定不可达: '
                                      f'目标(x={x}, y={y}, z={z})')
+                        # 非终态提示：编排层会按重试次数决定重试/跳点/最终 ABORTED，
+                        # 不能在此提前上报 GOAL_UNREACHABLE 让 App 把执行中的任务误判为异常
                         self.events.publish(
-                            task_id or 'goal', 'GOAL_UNREACHABLE',
-                            message='STALLED',
-                            goal=f'{{"x":{x},"y":{y},"z":{z}}}')
+                            task_id or 'goal', 'IN_PROGRESS', progress=0,
+                            message=f'航点停滞无推进 {STALL_TIME_LIMIT}s，准备重试')
                         return {'success': False,
                                 'message': f'{GOAL_UNREACHABLE} 停滞无推进 {STALL_TIME_LIMIT}s'}
 
