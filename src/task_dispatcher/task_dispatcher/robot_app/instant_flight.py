@@ -14,17 +14,19 @@
 """
 
 import logging
+import math
 import threading
 import time
 
 from .config import LAND_TIMEOUT
 from .flight_command import FlightCommand
+from .goal_executor import GOAL_UNREACHABLE
 from .task_event import TaskEvent
 
 logger = logging.getLogger('robot_app_service.instant_flight')
 
 # 支持的即时指令
-KINDS = ('HOVER', 'CONTINUE', 'LAND', 'RTL')
+KINDS = ('HOVER', 'CONTINUE', 'LAND', 'RTL', 'RTL_ROUTE')
 
 # 别名归一（沿用 uav_service 语义）
 _ALIASES = {
@@ -34,6 +36,8 @@ _ALIASES = {
     'LAND': 'LAND', '降落': 'LAND',
     'RTL': 'RTL', 'RTL_STRAIGHT': 'RTL', 'RETURN': 'RTL', 'RETURN_HOME': 'RTL',
     '返航': 'RTL', '直线返航': 'RTL',
+    'RTL_ROUTE': 'RTL_ROUTE', 'RTLROUTE': 'RTL_ROUTE', 'RTL_BY_WAYPOINTS': 'RTL_ROUTE',
+    'RETURN_ROUTE': 'RTL_ROUTE', '沿线返航': 'RTL_ROUTE',
 }
 
 
@@ -151,6 +155,8 @@ class InstantFlightController:
                 status, message = self._finish_after_descent(kind, params)
             elif kind == 'RTL':
                 status, message = self._return_home_straight(action_id, params)
+            elif kind == 'RTL_ROUTE':
+                status, message = self._return_home_along_route(action_id, params)
         except Exception as e:
             logger.exception(f'[即时指令] {kind} 执行异常: {e}')
             status, message = 'ABORTED', f'执行异常: {e}'
@@ -180,6 +186,56 @@ class InstantFlightController:
                 return True
             time.sleep(0.5)
         return False
+
+    # ------------------------------------------------------------ 沿线返航
+    @staticmethod
+    def _flip_yaw(d) -> float:
+        """回程机头反向 180°，归一到 [-pi, pi]。"""
+        v = float(d or 0.0) + math.pi
+        return (v + math.pi) % (2.0 * math.pi) - math.pi
+
+    def _return_home_along_route(self, action_id, params) -> tuple:
+        """沿线返航：只回溯已到达的关键点(key=true)，无关键点则倒序全部来路航点，
+        每段由 planner 自主避障，单段不可达跳过，最后走直线返航回原点降落。"""
+        self.executor.set_stop_action(False)
+        history = []
+        if self.cruise is not None:
+            with self.cruise._lock:
+                history = list(self.cruise.visited_waypoints)
+        if not history:
+            logger.warning('[沿线返航] 无已到达航点记录，退化为直线返航')
+            return self._return_home_straight(action_id, params)
+
+        key_points = [p for p in history if p.get('key')]
+        if key_points:
+            back_points = list(reversed(key_points))
+            logger.info(f'[沿线返航] 已到达 {len(history)} 点，其中关键点 {len(back_points)} 个，只回溯关键点')
+        else:
+            back_points = list(reversed(history))
+            logger.info(f'[沿线返航] 航线未标记关键点，倒序退回全部 {len(back_points)} 个来路航点')
+        try:
+            max_points = int(params.get('route_max_points', 0) or 0)
+        except (TypeError, ValueError):
+            max_points = 0
+        if max_points > 0:
+            back_points = back_points[:max_points]
+        flown = skipped = 0
+        for pos in back_points:
+            back = {'x': pos['x'], 'y': pos['y'], 'z': pos['z'],
+                    'd': self._flip_yaw(pos.get('d', 0.0))}
+            result = self.executor.walk_to_pos_3d(back, task_id=action_id)
+            if result.get('success', False):
+                flown += 1
+                continue
+            msg = result.get('message', '')
+            if msg.startswith(GOAL_UNREACHABLE):
+                logger.warning(f'[沿线返航] 该航点不可达，跳过继续退回更近的点: {back}')
+                skipped += 1
+                continue
+            logger.error(f'[沿线返航] 退回过程被中止: {msg}')
+            break
+        logger.info(f'[沿线返航] 回溯航点 {len(back_points)} 个: 实退={flown} 跳过={skipped}')
+        return self._return_home_straight(action_id, params)
 
     # ------------------------------------------------------------ 直线返航
     def _return_home_straight(self, action_id, params) -> tuple:

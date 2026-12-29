@@ -2234,13 +2234,22 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         try {
             JSONObject o = new JSONObject();
             o.put("taskId", t.id);
+            o.put("defaultSpeed", 2.0);
             JSONArray ps = new JSONArray();
+            int idx = 0;
             for (TaskItem.Point p : t.points) {
+                idx++;
                 JSONObject po = new JSONObject();
+                po.put("index", idx);
                 po.put("x", (p.x - 0.5f) * 2f * RobotConfig.MAP_RANGE_M);
                 po.put("y", (p.y - 0.5f) * 2f * RobotConfig.MAP_RANGE_M);
                 po.put("z", p.height > 0 ? p.height : RobotConfig.TAKEOFF_HEIGHT_M);
                 po.put("d", Math.toRadians(p.w));
+                po.put("speed", p.speed > 0f ? p.speed : 2.0f);
+                po.put("key", p.key);
+                if (p.endActions != null && p.endActions.length() > 0) {
+                    po.put("endActions", new JSONArray(p.endActions.toString()));
+                }
                 ps.put(po);
             }
             o.put("points", ps);
@@ -2879,10 +2888,34 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (s.isEmpty()) throw new IllegalArgumentException("文件内容为空");
         Object parsed = new JSONTokener(s).nextValue();
         JSONArray raw;
+        Double rootDefaultSpeed = null;
+        Integer declaredCount = null;
         if (parsed instanceof JSONArray) {
             raw = (JSONArray) parsed;
         } else if (parsed instanceof JSONObject) {
             JSONObject root = (JSONObject) parsed;
+            // 校验唯一 schema（uav_route.schema.json）识别字段：schema/version/frame/count/defaultSpeed
+            if (root.has("schema") && !root.isNull("schema")
+                    && !"uav.route".equals(root.optString("schema", ""))) {
+                throw new IllegalArgumentException("不支持的 schema=" + root.optString("schema", ""));
+            }
+            if (root.has("version") && !root.isNull("version") && root.optInt("version", -1) != 1) {
+                throw new IllegalArgumentException("不支持的 schema version=" + root.opt("version"));
+            }
+            if (root.has("frame") && !root.isNull("frame")
+                    && !"map".equals(root.optString("frame", ""))) {
+                throw new IllegalArgumentException("不支持的坐标系 frame=" + root.optString("frame", "") + "（仅支持 map）");
+            }
+            if (root.has("count") && !root.isNull("count")) {
+                int c = root.optInt("count", -1);
+                if (c < 0) throw new IllegalArgumentException("count 字段非法");
+                declaredCount = c;
+            }
+            if (root.has("defaultSpeed") && !root.isNull("defaultSpeed")) {
+                Double ds = optFinite(root, "defaultSpeed");
+                if (ds == null || ds <= 0) throw new IllegalArgumentException("defaultSpeed 必须大于 0");
+                rootDefaultSpeed = ds;
+            }
             raw = root.optJSONArray("waypoints");
             if (raw == null) raw = root.optJSONArray("cruises");
             if (raw == null) {
@@ -2892,10 +2925,14 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (raw == null) {
                 throw new IllegalArgumentException("无法识别的航点 JSON（缺少 waypoints / cruises 数组）");
             }
+            if (declaredCount != null && declaredCount != raw.length()) {
+                throw new IllegalArgumentException("count=" + declaredCount + " 与实际航点数 " + raw.length() + " 不一致");
+            }
         } else {
             throw new IllegalArgumentException("无法识别的航点 JSON");
         }
 
+        double defaultSpd = rootDefaultSpeed == null ? 2.0 : rootDefaultSpeed;
         List<TaskItem.Point> pts = new ArrayList<>();
         List<Boolean> autoYaw = new ArrayList<>();
         int skipped = 0, clamped = 0;
@@ -2925,8 +2962,22 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             float height = (float) Math.max(RobotConfig.NAV_HEIGHT_MIN,
                     Math.min(RobotConfig.NAV_HEIGHT_MAX, z));
             float w = yawRad == null ? 0f : normalizeDeg((float) Math.toDegrees(yawRad));
-            pts.add(new TaskItem.Point(String.format(Locale.US, "P-%02d", pts.size() + 1),
-                    false, clampNorm(nx), clampNorm(ny), height, w));
+            TaskItem.Point np = new TaskItem.Point(String.format(Locale.US, "P-%02d", pts.size() + 1),
+                    false, clampNorm(nx), clampNorm(ny), height, w);
+            // 保留 Web 航线格式的 speed/key/endActions（缺失 speed 时用 root defaultSpeed）
+            Double sp = optFinite(item, "speed");
+            if (sp == null) sp = optFinite(src, "speed");
+            np.speed = (float) ((sp != null && sp > 0) ? sp : defaultSpd);
+            np.key = item.optBoolean("key", src.optBoolean("key", false));
+            JSONArray ea = item.optJSONArray("endActions");
+            if (ea == null) ea = src.optJSONArray("endActions");
+            if (ea != null && ea.length() > 0) {
+                try {
+                    np.endActions = new JSONArray(ea.toString());
+                } catch (Exception ignored) {
+                }
+            }
+            pts.add(np);
             autoYaw.add(yawRad == null);
         }
         if (pts.isEmpty()) {
@@ -3017,7 +3068,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         t.creator = "遥控器";
         t.createdAt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date());
         for (TaskItem.Point p : points) {
-            t.points.add(new TaskItem.Point(p.name, false, p.x, p.y, p.height, p.w));
+            t.points.add(p.copy());
         }
         store.tasks.add(0, t);
         taskFilter = null;
@@ -4140,7 +4191,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         t.creator = "遥控器";
         t.createdAt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(now);
         for (TaskItem.Point p : points) {
-            t.points.add(new TaskItem.Point(p.name, false, p.x, p.y, p.height, p.w));
+            t.points.add(p.copy());
         }
         store.tasks.add(0, t);
         taskFilter = null;
@@ -4158,6 +4209,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         try {
             JSONObject root = new JSONObject();
+            root.put("schema", "uav.route");
+            root.put("version", 1);
             root.put("frame", "map");
             root.put("count", points.size());
             root.put("defaultSpeed", 2.0);
@@ -4170,8 +4223,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 o.put("y", roundTo(mapToMeters(p.y), 3));
                 o.put("z", roundTo(p.height, 2));
                 o.put("d", roundTo((float) Math.toRadians(p.w), 4));
-                o.put("speed", 2.0);
-                o.put("key", false);
+                o.put("speed", roundTo(p.speed > 0f ? p.speed : 2.0f, 3));
+                o.put("key", p.key);
+                if (p.endActions != null && p.endActions.length() > 0) {
+                    o.put("endActions", new JSONArray(p.endActions.toString()));
+                }
                 arr.put(o);
             }
             root.put("waypoints", arr);

@@ -258,12 +258,41 @@ class PlatformBridge:
                     p['w'] = float(prev.get('w', 0.0) or 0.0)
 
     @staticmethod
+    def _route_extras(pos, container=None):
+        """提取航线格式扩展字段 speed/key/endActions（与 uav_route.schema.json 一致）。"""
+        c = container if isinstance(container, dict) else {}
+        extras = {}
+        for holder in (pos, c):
+            if not isinstance(holder, dict) or 'speed' not in holder:
+                continue
+            raw_spd = holder.get('speed')
+            if raw_spd is None:
+                continue
+            try:
+                v = float(raw_spd)
+                if math.isfinite(v) and v > 0:
+                    extras['speed'] = v
+                    break
+            except (TypeError, ValueError):
+                pass
+        key_val = c.get('key', False)
+        if isinstance(pos, dict) and 'key' in pos:
+            key_val = pos.get('key', False)
+        extras['key'] = bool(key_val)
+        ea = c.get('endActions') if isinstance(c.get('endActions'), list) else None
+        if ea is None and isinstance(pos, dict) and isinstance(pos.get('endActions'), list):
+            ea = pos.get('endActions')
+        if isinstance(ea, list) and ea:
+            extras['endActions'] = ea
+        return extras
+
+    @staticmethod
     def _platform_to_app_task(body):
         """平台 body -> App 任务 dict。
 
         平台 cruises[].pos 为 ENU 米坐标，App TaskItem 用 0~1 归一化坐标显示/回放，
         这里按 App 同一映射（±80m -> 0~1）转换；同时补齐 App 任务详情页字段与
-        source=platform 标记（App 据此识别平台只读任务）。
+        source=platform 标记（App 据此识别平台只读任务），并保留 speed/key/endActions。
         """
         task_id = str(body.get('taskId', ''))
         points = []
@@ -275,7 +304,7 @@ class PlatformBridge:
             ey = float(pos.get('y', 0.0) or 0.0)
             ez = float(pos.get('z', 0.0) or 0.0)
             yaw = PlatformBridge._extract_yaw_deg(pos)
-            points.append({
+            pt = {
                 'name': f'航点{i + 1}',
                 'done': False,
                 'x': round(ex / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
@@ -283,11 +312,13 @@ class PlatformBridge:
                 'height': ez,
                 # 保留平台下发的航向角 d（弧度 -> 度），缺失时随后按航线几何补算
                 'w': yaw,
-            })
+            }
+            pt.update(PlatformBridge._route_extras(pos, c))
+            points.append(pt)
         PlatformBridge._fill_auto_yaw(points)
         map_name = body.get('mapName') or ''
         now = time.strftime('%Y-%m-%d %H:%M:%S')
-        return {
+        task = {
             'id': task_id,
             'taskId': task_id,
             'name': body.get('taskName') or task_id,
@@ -311,26 +342,45 @@ class PlatformBridge:
             'platform': True,
             'saved_ts': int(time.time() * 1000),
         }
+        ds = body.get('defaultSpeed')
+        try:
+            if ds is not None and math.isfinite(float(ds)) and float(ds) > 0:
+                task['defaultSpeed'] = float(ds)
+        except (TypeError, ValueError):
+            pass
+        return task
 
     @classmethod
     def _task_content_signature(cls, task):
         """任务内容签名：用于平台重复下发/重连补发时的去重（忽略 taskId/下发时间）。"""
         t = task or {}
+        ds = t.get('defaultSpeed', 2.0)
+        try:
+            ds = round(float(ds), 3) if float(ds) > 0 else 2.0
+        except (TypeError, ValueError):
+            ds = 2.0
         pts = []
         for p in (t.get('points') or []):
             if not isinstance(p, dict):
                 continue
+            ea = p.get('endActions')
+            if not isinstance(ea, list):
+                ea = []
             pts.append([
                 round(float(p.get('x', 0.0) or 0.0), 6),
                 round(float(p.get('y', 0.0) or 0.0), 6),
                 round(float(p.get('height', p.get('z', 0.0)) or 0.0), 3),
                 round(float(p.get('w', p.get('d', 0.0)) or 0.0), 3),
+                round(float(p.get('speed', ds) or ds), 3),
+                bool(p.get('key', False)),
+                ea,
             ])
         key = {
             'kind': t.get('task_kind') or ('buildmap' if t.get('buildMap') else 'cruise'),
             'name': str(t.get('name') or t.get('taskName') or '').strip(),
             'map': str(t.get('map') or t.get('mapName') or '').strip(),
             'mapFileId': str(t.get('mapFileId') or '').strip(),
+            'defaultSpeed': ds,
             'points': pts,
         }
         return json.dumps(key, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
@@ -366,18 +416,20 @@ class PlatformBridge:
                 ey = float(p.get('y', 0.0) or 0.0)
                 ez = float(p.get('z', 0.0) or 0.0)
                 yaw = PlatformBridge._extract_yaw_deg(p)
-                pts.append({
+                pt = {
                     'name': f'航点{i + 1}',
                     'done': False,
                     'x': round(ex / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
                     'y': round(ey / (2.0 * APP_MAP_RANGE_M) + 0.5, 6),
                     'height': ez,
                     'w': yaw,
-                })
+                }
+                pt.update(PlatformBridge._route_extras(p))
+                pts.append(pt)
             PlatformBridge._fill_auto_yaw(pts)
             t['points'] = pts
         else:
-            # 修复旧版投影：points 已归一化但 w 被写成 0，用原始 cruises[].pos.d 反补航向
+            # 修复旧版投影：points 已归一化但 w/speed/key/endActions 缺失时用原始 cruises 反补
             pts = t.get('points') or []
             cruises = t.get('cruises') or []
             if pts and cruises:
@@ -392,6 +444,16 @@ class PlatformBridge:
                     yaw = PlatformBridge._extract_yaw_deg(pos)
                     if yaw is not None and abs(float(p.get('w', 0.0) or 0.0) - yaw) > 1e-3:
                         p['w'] = round(yaw, 3)
+                        changed = True
+                    extras = PlatformBridge._route_extras(pos, c)
+                    if 'speed' in extras and 'speed' not in p:
+                        p['speed'] = extras['speed']
+                        changed = True
+                    if 'key' not in p:
+                        p['key'] = bool(extras.get('key', False))
+                        changed = True
+                    if 'endActions' in extras and 'endActions' not in p:
+                        p['endActions'] = extras['endActions']
                         changed = True
                 if changed:
                     t['points'] = pts

@@ -171,8 +171,13 @@ def load_route_file(path: str, yaw_mode: str = 'smooth',
         source = '完整 cruises 任务配置'
     elif 'waypoints' in raw:
         source = 'web 航点规划页导出(waypoints)'
+        wps = raw['waypoints']
+        if not isinstance(wps, list):
+            raise ValueError('waypoints 必须是数组')
+        if raw.get('count') is not None and int(raw['count']) != len(wps):
+            raise ValueError(f"count={raw['count']} 与实际航点数 {len(wps)} 不一致")
         cruise_items: List[Dict[str, Any]] = []
-        for i, w in enumerate(raw['waypoints']):
+        for i, w in enumerate(wps):
             if not isinstance(w, dict):
                 raise ValueError(f'waypoints[{i}] 必须是对象')
             pos, explicit = _pos_of(w, i + 1)
@@ -188,6 +193,19 @@ def load_route_file(path: str, yaw_mode: str = 'smooth',
     else:
         raise ValueError('无法识别的航点配置：需要 waypoints / cruises / body 之一')
 
+    # 唯一航线 schema 校验（uav_route.schema.json）：schema/version/frame/defaultSpeed
+    if body.get('schema') not in (None, 'uav.route'):
+        raise ValueError(f"不支持的 schema={body.get('schema')}")
+    if body.get('version') is not None and int(body['version']) != 1:
+        raise ValueError(f"不支持的 schema version={body.get('version')}")
+    if body.get('frame') not in (None, 'map'):
+        raise ValueError(f"不支持的坐标系 frame={body.get('frame')}（仅支持 map）")
+    default_speed = None
+    if body.get('defaultSpeed') is not None:
+        default_speed = float(body['defaultSpeed'])
+        if not math.isfinite(default_speed) or default_speed <= 0:
+            raise ValueError('defaultSpeed 必须大于 0')
+
     # 配置项优先级：文件 > 命令行
     mode = str(body.pop('yaw_mode', None) or yaw_mode).lower()
     fixed_deg = body.pop('yaw_fixed_deg', None)
@@ -197,7 +215,7 @@ def load_route_file(path: str, yaw_mode: str = 'smooth',
 
     for key in [k for k in list(body.keys()) if k.startswith('_')]:
         body.pop(key)          # 以 _ 开头的键是注释/用法说明，不进入报文
-    for key in ('waypoints', 'frame', 'count'):
+    for key in ('waypoints', 'frame', 'count', 'schema', 'version', 'defaultSpeed'):
         body.pop(key, None)    # 格式A 的原始航点字段已转成 cruises
 
     # 补齐在线 _process_set_cruise_task 的必填字段（缺失才补，用户值优先）
@@ -235,6 +253,14 @@ def load_route_file(path: str, yaw_mode: str = 'smooth',
             explicit = True
         else:
             pos['d'] = 0.0
+        # 逐航点速度：显式 speed 须 >0，缺失用 root defaultSpeed（与 robot_app 一致）
+        if pos.get('speed') is not None:
+            spd = float(pos['speed'])
+            if not math.isfinite(spd) or spd <= 0:
+                raise ValueError(f"cruises[{i}].pos.speed={pos['speed']} 非法（须大于 0）")
+            pos['speed'] = spd
+        elif default_speed is not None:
+            pos['speed'] = default_speed
         if cruise.get('key'):
             pos['key'] = True      # cruises 形态的关键点标记可能写在航点项一级
         cruise['pos'] = pos

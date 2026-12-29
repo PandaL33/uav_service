@@ -19,6 +19,12 @@ public class TaskItem {
         public float height;
         /** 航点航向（度，-180~180），0 表示未指定 */
         public float w;
+        /** 到达该航点的速度（m/s），Web 航线格式 speed；默认 2.0 */
+        public float speed = 2.0f;
+        /** 关键点标记（Web 航线格式 key，沿线返航回溯点） */
+        public boolean key = false;
+        /** 到达动作（Web 航线格式 endActions，原样保留 [{actName,argv,onFailed}]） */
+        public JSONArray endActions = null;
 
         public Point(String name, boolean done) {
             this(name, done, 0f, 0f, 0f, 0f);
@@ -35,6 +41,20 @@ public class TaskItem {
             this.y = y;
             this.height = height;
             this.w = w;
+        }
+
+        /** 完整复制航点（含速度/关键点/到达动作），避免编辑或建任务时丢字段 */
+        public Point copy() {
+            Point q = new Point(name, false, x, y, height, w);
+            q.speed = speed;
+            q.key = key;
+            if (endActions != null) {
+                try {
+                    q.endActions = new JSONArray(endActions.toString());
+                } catch (Exception ignored) {
+                }
+            }
+            return q;
         }
     }
 
@@ -109,6 +129,11 @@ public class TaskItem {
                 po.put("y", p.y);
                 po.put("height", p.height);
                 po.put("w", p.w);
+                po.put("speed", p.speed > 0f ? p.speed : 2.0f);
+                po.put("key", p.key);
+                if (p.endActions != null && p.endActions.length() > 0) {
+                    po.put("endActions", new JSONArray(p.endActions.toString()));
+                }
                 ps.put(po);
             }
             o.put("points", ps);
@@ -139,6 +164,8 @@ public class TaskItem {
         t.buildMap = "buildmap".equalsIgnoreCase(o.optString("task_kind", ""))
                 || "平台建图".equals(t.type);
         JSONArray ps = o.optJSONArray("points");
+        double rootDefaultSpeed = o.optDouble("defaultSpeed", 2.0);
+        if (!Double.isFinite(rootDefaultSpeed) || rootDefaultSpeed <= 0) rootDefaultSpeed = 2.0;
         if (ps != null) {
             boolean[] autoYaw = new boolean[ps.length()];
             for (int i = 0; i < ps.length(); i++) {
@@ -147,6 +174,8 @@ public class TaskItem {
                     autoYaw[i] = true;
                     continue;
                 }
+                JSONObject posObj = po.optJSONObject("pos");
+                if (posObj == null) posObj = po;
                 String pname = po.optString("name", "");
                 if (pname.isEmpty()) pname = "航点" + (i + 1);
                 boolean hasHeight = po.has("height");
@@ -186,7 +215,39 @@ public class TaskItem {
                         autoYaw[i] = true;
                     }
                 }
-                t.points.add(new Point(pname, po.optBoolean("done"), x, y, height, w));
+                Point np = new Point(pname, po.optBoolean("done"), x, y, height, w);
+                // 保留 Web 航线格式的 speed/key/endActions（兼容挂在航点外层或 pos 内）
+                double spd = 2.0;
+                boolean hasSpd = false;
+                for (JSONObject holder : new JSONObject[]{po, posObj}) {
+                    if (holder != null && holder.has("speed") && !holder.isNull("speed")) {
+                        double v = holder.optDouble("speed", Double.NaN);
+                        if (Double.isFinite(v) && v > 0) {
+                            spd = v;
+                            hasSpd = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasSpd) spd = rootDefaultSpeed;
+                np.speed = (float) spd;
+                for (JSONObject holder : new JSONObject[]{po, posObj}) {
+                    if (holder != null && holder.has("key") && !holder.isNull("key")) {
+                        np.key = holder.optBoolean("key", false);
+                        break;
+                    }
+                }
+                for (JSONObject holder : new JSONObject[]{po, posObj}) {
+                    JSONArray ea = holder != null ? holder.optJSONArray("endActions") : null;
+                    if (ea != null) {
+                        try {
+                            np.endActions = new JSONArray(ea.toString());
+                        } catch (Exception ignored) {
+                        }
+                        break;
+                    }
+                }
+                t.points.add(np);
             }
             // 未提供朝向的航点按航线几何自动补方向（首点 0°，其余指向前一航点→本航点）
             for (int i = 0; i < t.points.size(); i++) {

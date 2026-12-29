@@ -10,11 +10,12 @@
 
 import logging
 import math
+import threading
 import time
 
 from geometry_msgs.msg import PoseStamped
 from rkdrone_msgs.srv import RKDroneCmd
-from std_msgs.msg import Empty
+from std_msgs.msg import Empty, Float32
 
 logger = logging.getLogger('robot_app_service.flight_command')
 
@@ -70,7 +71,58 @@ class FlightCommand:
         # 无新目标点时它持续发送当前位置设定点，即原地悬停。
         self.stop_planning_pub = node.create_publisher(Empty, '/stop_planning', 10)
         self.goal_pose_3d_pub = node.create_publisher(PoseStamped, '/goal_pose_3d', 10)
+        # 逐航点调速：与 task_dispatcher perform_action_manager 一致
+        # 请求 /goal_vel_max，planner 处理后在 /goal_vel_max_ack 回确认；无 ack 时重发，仍无则乐观继续
+        self.speed_pub = node.create_publisher(Float32, '/goal_vel_max', 10)
+        self._speed_ack_value = None
+        self._speed_ack_event = threading.Event()
+        self._speed_adopted = 2.0
+        self.speed_ack_sub = node.create_subscription(
+            Float32, '/goal_vel_max_ack', self._on_speed_ack, 10)
         logger.info('飞控命令封装初始化完成')
+
+    def _on_speed_ack(self, msg):
+        try:
+            self._speed_ack_value = float(msg.data)
+            self._speed_ack_event.set()
+        except Exception:
+            pass
+
+    def set_speed(self, speed, retries: int = 3, timeout: float = 0.3) -> float:
+        """向 planner 下发巡航速度（m/s），返回生效速度。
+
+        与现网 perform_action_manager 行为对齐：目标与已生效速度差 <= 1e-3 时不重复下发；
+        等待 ack 超时后重发，最多 retries 次，仍无 ack 则乐观按目标速度继续（不阻塞任务）。
+        """
+        try:
+            target = float(speed)
+        except (TypeError, ValueError):
+            return self._speed_adopted
+        if not math.isfinite(target) or target <= 0:
+            return self._speed_adopted
+        if self._speed_adopted is not None and abs(target - self._speed_adopted) <= 1e-3:
+            return self._speed_adopted
+        for attempt in range(1, max(1, int(retries)) + 1):
+            self._speed_ack_value = None
+            self._speed_ack_event.clear()
+            try:
+                msg = Float32()
+                msg.data = target
+                self.speed_pub.publish(msg)
+            except Exception as exc:
+                logger.warning(f'发布 /goal_vel_max={target:.3f} 失败: {exc}')
+            if self._speed_ack_event.wait(timeout):
+                ack_val = self._speed_ack_value
+                if ack_val is not None and math.isfinite(ack_val) and ack_val > 0:
+                    self._speed_adopted = ack_val
+                else:
+                    self._speed_adopted = target
+                logger.info(f'planner 已确认巡航速度 {self._speed_adopted:.3f} m/s '
+                            f'(请求 {target:.3f}, 第{attempt}次)')
+                return self._speed_adopted
+        self._speed_adopted = target
+        logger.warning(f'/goal_vel_max={target:.3f} 等待 ack 超时，按目标速度继续（planner 可能不支持调速）')
+        return self._speed_adopted
 
     # ------------------------------------------------------------ 飞控（comms）
     def engage_position_mode(self):

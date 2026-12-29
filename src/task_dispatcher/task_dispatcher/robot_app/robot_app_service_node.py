@@ -717,7 +717,7 @@ class RobotAppServiceNode(Node):
 
     def _handle_flight(self, parts):
         if len(parts) < 2:
-            return False, '格式应为 FLIGHT:<rtl|hover|land|continue>'
+            return False, '格式应为 FLIGHT:<rtl|rtl_route|hover|land|continue>'
         result = self.instant.process(parts[1], action_id=f'flight_{int(time.time())}')
         return result['accepted'], result['reason']
 

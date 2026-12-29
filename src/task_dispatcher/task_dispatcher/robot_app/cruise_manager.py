@@ -19,6 +19,9 @@
 """
 
 import logging
+import math
+import os
+import shutil
 import subprocess
 import threading
 import time
@@ -137,11 +140,73 @@ class CruiseManager:
     # ------------------------------------------------------------ 解析
     @staticmethod
     def _parse_waypoints(task_data: dict):
-        """兼容两种格式：App {points:[{x,y,z,height}]} 与 uav_service {cruises:[{pos}]}。"""
+        """兼容三种格式：Web 航线 schema {waypoints:[{x,y,z,d,speed,key,endActions}]}、
+        App {points:[{x,y,z,d,speed,key,endActions}]} 与 uav_service {cruises:[{pos, endActions}]}，
+        并统一解析 defaultSpeed / speed / key / endActions，按 uav_route.schema.json 语义保留。
+        """
         wps = []
         if not isinstance(task_data, dict):
             return wps
-        for p in task_data.get('points', []) or []:
+
+        # 唯一航线 schema（uav_route.schema.json）根字段校验：schema/version/frame/count
+        schema = task_data.get('schema')
+        if schema is not None and schema != 'uav.route':
+            logger.error(f'未知航线 schema={schema}，拒绝执行')
+            return wps
+        version = task_data.get('version')
+        if version is not None:
+            try:
+                ver_ok = int(version) == 1
+            except (TypeError, ValueError):
+                ver_ok = False
+            if not ver_ok:
+                logger.error(f'不支持的航线 schema version={version}，拒绝执行')
+                return wps
+        frame = task_data.get('frame')
+        if frame is not None and frame != 'map':
+            logger.error(f'不支持的航线坐标系 frame={frame}（仅支持 map），拒绝执行')
+            return wps
+
+        raw_waypoints = task_data.get('waypoints')
+        if isinstance(raw_waypoints, list) and task_data.get('count') is not None:
+            try:
+                declared = int(task_data.get('count'))
+            except (TypeError, ValueError):
+                declared = -1
+            if declared != len(raw_waypoints):
+                logger.error(f"航线 count={task_data.get('count')} 与实际航点数 "
+                             f"{len(raw_waypoints)} 不一致，拒绝执行")
+                return wps
+
+        default_speed = None
+        raw_default = task_data.get('defaultSpeed')
+        if raw_default is not None:
+            try:
+                v = float(raw_default)
+                if math.isfinite(v) and v > 0:
+                    default_speed = v
+            except (TypeError, ValueError):
+                pass
+
+        def _speed_of(raw):
+            if raw is None:
+                return default_speed
+            try:
+                v = float(raw)
+                if math.isfinite(v) and v > 0:
+                    return v
+            except (TypeError, ValueError):
+                pass
+            return default_speed
+
+        def _actions_of(raw):
+            if not isinstance(raw, list):
+                return []
+            return [dict(a) for a in raw if isinstance(a, dict)]
+
+        raw_points = raw_waypoints if isinstance(raw_waypoints, list) else (
+            task_data.get('points', []) or [])
+        for p in raw_points:
             if not isinstance(p, dict):
                 continue
             wps.append({
@@ -149,6 +214,9 @@ class CruiseManager:
                 'y': float(p.get('y', 0.0)),
                 'z': float(p.get('z', p.get('height', 0.0)) or 0.0),
                 'd': float(p.get('d', 0.0) or 0.0),
+                'speed': _speed_of(p.get('speed')),
+                'key': bool(p.get('key', False)),
+                'endActions': _actions_of(p.get('endActions')),
             })
         for c in task_data.get('cruises', []) or []:
             pos = c.get('pos') if isinstance(c, dict) else None
@@ -158,6 +226,11 @@ class CruiseManager:
                     'y': float(pos.get('y', 0.0)),
                     'z': float(pos.get('z', 0.0)),
                     'd': float(pos.get('d', 0.0) or 0.0),
+                    'speed': _speed_of(pos.get('speed', c.get('speed'))),
+                    'key': bool(pos.get('key', c.get('key', False))),
+                    'endActions': _actions_of(c.get('endActions')
+                                              if isinstance(c.get('endActions'), list)
+                                              else pos.get('endActions')),
                 })
         return wps
 
@@ -203,12 +276,20 @@ class CruiseManager:
                         logger.info(f'任务{task_id}已被平台指令中止或替换，退出航线执行')
                         return
 
+                    # 逐航点速度：前往该航点前经 /goal_vel_max 调速（Web 格式 speed）
+                    if pos.get('speed'):
+                        self.fc.set_speed(pos['speed'])
+
                     result = self.executor.walk_to_pos_3d(pos, task_id=task_id)
                     if result.get('success', False):
                         same_point_retry = 0
                         consec_goals = 0
                         with self._lock:
                             self.visited_waypoints.append(pos)
+                        if pos.get('key'):
+                            logger.info(f'任务{task_id} 到达关键点(key=true) 第{idx + 1}个航点')
+                        if not self._run_end_actions(task_id, idx, total, pos):
+                            return
                         break
 
                     msg = result.get('message', '')
@@ -338,6 +419,143 @@ class CruiseManager:
         else:
             self.fc.publish_stop_planning()
             self.fc.land_native()
+
+    # ------------------------------------------------------------ 到达动作
+    def _run_end_actions(self, task_id: str, idx: int, total: int, pos: dict) -> bool:
+        """执行航点到达动作（Web 格式 endActions：stay/snap）。
+
+        返回 False 表示任务已被停止/中止，调用方应直接退出执行体。
+        单个动作失败按 Web 约定的 onFailed=skip 跳过并继续后续动作；
+        暂停时提前结束剩余动作，由下一航点进入暂停停靠门等待 CONTINUE。
+        """
+        actions = pos.get('endActions') or []
+        for act in actions:
+            if self._stop_requested or not self.is_executing \
+                    or self.current_task_id != task_id:
+                return False
+            if self.task_paused:
+                return True
+            if not isinstance(act, dict):
+                continue
+            name = str(act.get('actName') or '').strip().lower()
+            argv = act.get('argv') if isinstance(act.get('argv'), dict) else {}
+            if not name:
+                continue
+            progress = self._progress(idx, total)
+            if name == 'stay':
+                try:
+                    duration_ms = float(argv.get('duration', 0) or 0)
+                except (TypeError, ValueError):
+                    duration_ms = 0.0
+                if not math.isfinite(duration_ms) or duration_ms <= 0:
+                    logger.warning(f'第{idx + 1}个航点 stay 动作 duration 无效({argv.get("duration")})，跳过')
+                    continue
+                logger.info(f'第{idx + 1}个航点执行 stay：悬停 {duration_ms / 1000.0:.1f}s')
+                self.events.publish(
+                    task_id, TaskEvent.IN_PROGRESS, progress=progress,
+                    message=f'第{idx + 1}个航点到达，悬停等待 {duration_ms / 1000.0:.1f}s')
+                # 持续重发当前航点目标保持定点悬停，同时响应停止/暂停
+                hold_pose = self.fc.make_goal_pose(
+                    pos['x'], pos['y'], pos['z'], pos.get('d', 0.0))
+                deadline = time.time() + duration_ms / 1000.0
+                while time.time() < deadline:
+                    if self._stop_requested or not self.is_executing \
+                            or self.current_task_id != task_id:
+                        return False
+                    if self.task_paused:
+                        return True
+                    if not self.executor.publish_goal_if_running(hold_pose):
+                        if self.task_paused:
+                            return True
+                        return False
+                    time.sleep(0.5)
+            elif name in ('snap', 'rtspsnap'):
+                logger.info(f'第{idx + 1}个航点执行 snap 抓拍')
+                path = self._capture_snapshot(task_id, idx)
+                if path:
+                    self.events.publish(
+                        task_id, TaskEvent.IN_PROGRESS, progress=progress,
+                        message=f'第{idx + 1}个航点抓拍完成: {path}', snapshotPath=path)
+                else:
+                    # Web 规划页生成 onFailed=skip：抓拍失败不中断任务
+                    logger.warning(f'第{idx + 1}个航点 snap 抓拍失败，按 skip 跳过')
+                    self.events.publish(
+                        task_id, TaskEvent.IN_PROGRESS, progress=progress,
+                        message=f'第{idx + 1}个航点抓拍失败，已按 skip 跳过')
+            else:
+                logger.warning(f'第{idx + 1}个航点到达动作 {name} 不在 Web schema(stay/snap) 内，按 skip 跳过')
+                self.events.publish(
+                    task_id, TaskEvent.IN_PROGRESS, progress=progress,
+                    message=f'不支持的到达动作 {name}，已跳过')
+        return True
+
+    @staticmethod
+    def _snapshot_rtsp_url() -> str:
+        url = (os.environ.get('SIM_CAMERA01_URL')
+               or os.environ.get('CAMERA01_URL') or '').strip()
+        if url:
+            return url
+        try:
+            from task_dispatcher import config as td_config
+            if not getattr(td_config, 'ENABLE_VIDEO', True):
+                return ''
+            return str(getattr(td_config, 'CAMERA01_URL', '') or '').strip()
+        except Exception:
+            return ''
+
+    def _capture_snapshot(self, task_id: str, idx: int):
+        """snap 到达动作：从当前相机 RTSP 抓拍一帧保存到本地，失败返回 None。"""
+        url = self._snapshot_rtsp_url()
+        if not url:
+            logger.warning('snap 抓拍失败：未配置相机 RTSP URL（CAMERA01_URL/SIM_CAMERA01_URL）')
+            return None
+        out_dir = os.path.expanduser('~/slam_data/rtsp')
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except Exception as exc:
+            logger.warning(f'snap 创建抓拍目录失败: {exc}')
+            return None
+        safe_task = ''.join(ch if ch.isalnum() or ch in '-_' else '_' for ch in str(task_id or 'task'))
+        path = os.path.join(out_dir, f'snap_{safe_task}_{idx + 1}_{time.strftime("%Y%m%d_%H%M%S")}.jpg')
+        # 优先 OpenCV（在线真机环境已带）；不可用时退回 ffmpeg 单帧抓拍
+        try:
+            import cv2  # type: ignore
+            cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+            frame = None
+            if cap.isOpened():
+                for _ in range(8):
+                    ok, img = cap.read()
+                    if ok and img is not None:
+                        frame = img
+                        break
+                cap.release()
+            if frame is not None:
+                if cv2.imwrite(path, frame) and os.path.getsize(path) > 0:
+                    logger.info(f'snap 抓拍成功(cv2): {path}')
+                    return path
+        except Exception as exc:
+            logger.debug(f'snap cv2 抓拍不可用，尝试 ffmpeg: {exc}')
+        ffmpeg = shutil.which('ffmpeg')
+        if ffmpeg:
+            try:
+                proc = subprocess.run(
+                    [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y',
+                     '-rtsp_transport', 'tcp', '-i', url,
+                     '-frames:v', '1', '-q:v', '2', path],
+                    timeout=10, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if proc.returncode == 0 and os.path.exists(path) and os.path.getsize(path) > 0:
+                    logger.info(f'snap 抓拍成功(ffmpeg): {path}')
+                    return path
+                logger.warning(f'snap ffmpeg 抓拍失败 rc={proc.returncode}: '
+                               f'{proc.stderr.decode("utf-8", "ignore")[:200]}')
+            except Exception as exc:
+                logger.warning(f'snap ffmpeg 抓拍异常: {exc}')
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
+        return None
 
     def _stop_ego_planner_service(self):
         logger.info('停止ego_planner.service服务...')
