@@ -23,6 +23,7 @@ import importlib.util
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 import time
@@ -68,17 +69,14 @@ def bootstrap_sys_path() -> None:
 # --------------------------------------------------------------------------------------
 
 SIM_CONFIG_OVERRIDES: Dict[str, Any] = {
-    'ROBOT_TYPE': 'uav',              # 与在线一致，走无人机分支（含 /fmu/out 状态订阅）
-    'ENABLE_DOCK_CONTROL': False,     # 仿真无机舱
-    'ENABLE_MANUAL_CONTROL': False,   # 自动执行航线，不等待人工起降
+    # 与真机 config.py 一致的项（ROBOT_TYPE/ENABLE_DOCK_CONTROL/ENABLE_MANUAL_CONTROL/
+    # RECORD_FILE_PATH/PCD_FILE_PATH/PCD_FILE_COMPRESS_PATH）不再重复覆盖，直接沿用原值；
+    # 仅覆盖仿真机没有的硬件/外设边界（相机、云台）。
     'CAMERA01_URL': '',               # 无 RTSP 相机
     'CAMERA02_URL': '',
     'ENABLE_VIDEO': False,            # 仿真无相机，关闭视频预览/录制，避免对空 URL 探测刷屏
     'AUTO_PREVIEW_PUSH': False,       # 仿真不自动推真机平台，需要时用 SIM_AUTO_PUSH=true 打开
     'PTZ_URL': '',                    # 无云台
-    'RECORD_FILE_PATH': '/tmp/uav_offline_sim/rtsp',
-    'PCD_FILE_PATH': '/tmp/uav_offline_sim/test.pcd',
-    'PCD_FILE_COMPRESS_PATH': '/tmp/uav_offline_sim/test_compress.pcd',
 }
 
 # 起飞前自检（ENABLE_PREFLIGHT_CHECK）不在此覆盖，跟随 config.py 生效：
@@ -274,26 +272,29 @@ class SimSubprocess:
 # robot_app（App 链路内嵌节点）仿真桩：systemd 假状态机 + 机载路径覆盖到 /tmp
 # --------------------------------------------------------------------------------------
 
-# robot_app/config.py 的机载路径（/home/cat/...）在仿真机上不存在且无写权限，统一改到 /tmp；
-# 例外：PCD_FILE_PATH 必须与 task_dispatcher MapManager 一致（~/slam_data/3d_map/3dmap.pcd），
-# 否则平台任务下载/切换地图后平台桥取不到当前地图 MD5，平台任务无法归档并投影到 App 任务列表。
-SIM_ROBOT_APP_ROOT = '/tmp/uav_offline_sim/robot_app'
-SIM_PLATFORM_PCD_PATH = os.path.join(
-    os.path.expanduser('~'), 'slam_data', '3d_map', '3dmap.pcd')
+# robot_app/config.py 的机载路径写死 /home/cat/...；仿真机沿用真机同一套目录布局，
+# 只把 /home/cat 替换为当前用户 HOME（~/slam_data、~/robot_app_data），
+# 与 task_dispatcher 的 ~/slam_data/... 路径（MapManager、point_cloud_manager）
+# 及 Super-LIO 的 ~/slam_data/pcd 完全一致，避免跨模块数据源错位。
+SIM_ROBOT_APP_HOME = os.path.expanduser('~')
+SIM_ROBOT_APP_ROOT = os.path.join(SIM_ROBOT_APP_HOME, 'robot_app_data')
+SIM_SLAM_ROOT = os.path.join(SIM_ROBOT_APP_HOME, 'slam_data')
+SIM_PLATFORM_PCD_PATH = os.path.join(SIM_SLAM_ROOT, '3d_map', '3dmap.pcd')
+SIM_ROBOT_APP_LEGACY_ROOT = '/tmp/uav_offline_sim/robot_app'
 SIM_ROBOT_APP_CONFIG_OVERRIDES: Dict[str, Any] = {
     'PCD_FILE_PATH': SIM_PLATFORM_PCD_PATH,
-    'MAP_PCD_RAW_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/pcd/test.pcd',
-    'MAP_PCD_COMPRESS_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/pcd/test_compress.pcd',
-    'MAP_PNG_PATH': f'{SIM_ROBOT_APP_ROOT}/slam_data/map.png',
-    'TASKS_FILE': f'{SIM_ROBOT_APP_ROOT}/robot_app_data/tasks.json',
-    'WAYPOINT_DATA_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data',
-    'TASKS_DATA_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data',
-    'BUILD_MAP_ARCHIVE_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data/buildmap',
-    'BUILD_MAP_FRAGMENT_DIR': f'{SIM_ROBOT_APP_ROOT}/slam_data/pcd/PCD',
-    'MAP_DATA_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data',
-    'MAP_JSON_PATH': f'{SIM_ROBOT_APP_ROOT}/robot_app_data/map.json',
-    'PCD_ARCHIVE_DIR': f'{SIM_ROBOT_APP_ROOT}/robot_app_data',
-    'AVOID_CONFIG_PATH': f'{SIM_ROBOT_APP_ROOT}/robot_app_data/avoidance.json',
+    'MAP_PCD_RAW_PATH': os.path.join(SIM_SLAM_ROOT, 'pcd', 'test.pcd'),
+    'MAP_PCD_COMPRESS_PATH': os.path.join(SIM_SLAM_ROOT, 'pcd', 'test_compress.pcd'),
+    'MAP_PNG_PATH': os.path.join(SIM_SLAM_ROOT, 'map.png'),
+    'TASKS_FILE': os.path.join(SIM_ROBOT_APP_ROOT, 'tasks.json'),
+    'WAYPOINT_DATA_DIR': SIM_ROBOT_APP_ROOT,
+    'TASKS_DATA_DIR': SIM_ROBOT_APP_ROOT,
+    'BUILD_MAP_ARCHIVE_DIR': os.path.join(SIM_ROBOT_APP_ROOT, 'buildmap'),
+    'BUILD_MAP_FRAGMENT_DIR': os.path.join(SIM_SLAM_ROOT, 'pcd', 'PCD'),
+    'MAP_DATA_DIR': SIM_ROBOT_APP_ROOT,
+    'MAP_JSON_PATH': os.path.join(SIM_ROBOT_APP_ROOT, 'map.json'),
+    'PCD_ARCHIVE_DIR': SIM_ROBOT_APP_ROOT,
+    'AVOID_CONFIG_PATH': os.path.join(SIM_ROBOT_APP_ROOT, 'avoidance.json'),
 }
 
 
@@ -442,9 +443,20 @@ def install_robot_app_sim_stubs() -> SimSystemdState:
     - robot_app 三处模块级 subprocess（service_node/cruise_manager/mapping_manager）
       换成 SimRobotAppSubprocess。
     """
-    for sub in ('slam_data/3d_map', 'slam_data/pcd/PCD', 'robot_app_data/buildmap'):
-        os.makedirs(os.path.join(SIM_ROBOT_APP_ROOT, sub), exist_ok=True)
-    os.makedirs(os.path.dirname(SIM_PLATFORM_PCD_PATH), exist_ok=True)
+    # 旧版仿真数据隔离在 /tmp/uav_offline_sim/robot_app；升级到 ~ 目录布局时迁移一次已有数据
+    legacy_data = os.path.join(SIM_ROBOT_APP_LEGACY_ROOT, 'robot_app_data')
+    if os.path.isdir(legacy_data) and not os.path.isdir(SIM_ROBOT_APP_ROOT):
+        try:
+            shutil.copytree(legacy_data, SIM_ROBOT_APP_ROOT, dirs_exist_ok=True)
+            logger.info('已迁移旧仿真数据: %s -> %s', legacy_data, SIM_ROBOT_APP_ROOT)
+        except Exception as exc:
+            logger.warning('迁移旧仿真数据失败(%s)，继续使用新目录', exc)
+    for path in (
+        os.path.join(SIM_SLAM_ROOT, '3d_map'),
+        os.path.join(SIM_SLAM_ROOT, 'pcd', 'PCD'),
+        os.path.join(SIM_ROBOT_APP_ROOT, 'buildmap'),
+    ):
+        os.makedirs(path, exist_ok=True)
 
     from task_dispatcher.robot_app import config as ra_config
 

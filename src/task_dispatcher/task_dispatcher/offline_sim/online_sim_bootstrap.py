@@ -2,12 +2,10 @@
 # -*- coding: utf-8 -*-
 """在线节点 + 仿真机的引导入口：只做“路径/IO 边界”覆盖，业务代码原样。
 
-背景：config.py 写的是机载路径（/home/cat/slam_data/...），在线节点构造
-RtspRecordManager 时无条件 makedirs，x86 仿真机没有该目录会直接崩；相机/云台
-URL 也是机载内网地址。本入口与离线套件同一注入套路：
-    sim_support.install_sim_config(SIM_CONFIG_OVERRIDES)
-把录像/点云路径改到 /tmp、相机与云台置空，之后原样调用在线 main()——
-task_dispatcher 包代码零改动，除边界路径外所有业务开关仍是 config.py 原值。
+背景：仿真机没有 /home/cat 机载数据目录与真机外设。本入口只覆盖硬件边界：
+- robot_app 的机载路径按真机目录结构替换 /home/cat -> 当前用户 HOME（~/slam_data、~/robot_app_data）；
+- 相机/云台 URL 置空（enable_rtsp_camera 时注入仿真相机地址）。
+其余在线配置与业务代码全部沿用 task_dispatcher 原值，与真机同一套逻辑。
 
 用法（通常由 launch/online_sim_control.launch.py 在 sim_paths:=true 时调用）：
     python3 online_sim_bootstrap.py --ros-args -p robot_sn:=UAV_TEST_01 ...

@@ -171,10 +171,10 @@ def launch_setup(context, *args, **kwargs):
     python_bin = value_of('python_bin') or _default_python()
     use_sim_time = value_of('use_sim_time')
     remap_pairs = sim_support.fmu_remap_tuples(namespace)
+    # task_dispatcher 内嵌的 robot_app 节点始终随节点启动，其根话题/服务在仿真里
+    # 同样按载具命名空间重映射（不依赖 enable_app_bridge，保持与真机一致的常驻行为）
+    remap_pairs = remap_pairs + sim_support.robot_app_remap_tuples(namespace)
     enable_app_bridge = value_of('enable_app_bridge').lower() == 'true'
-    if enable_app_bridge:
-        # robot_app 内嵌节点（同进程）需要的额外重映射：规划轨迹话题、通信命令服务
-        remap_pairs = remap_pairs + sim_support.robot_app_remap_tuples(namespace)
 
     # 1) 位姿桥：仿真没有激光定位，用 odom 真值发在线链路认的 /pcl_pose
     pose_bridge = ExecuteProcess(
@@ -261,9 +261,9 @@ def launch_setup(context, *args, **kwargs):
         if _python_has_online_deps(system_py):
             runner_py = system_py
     use_venv_runner = bool(runner_py) and os.path.isfile(runner_py)
-    # sim_paths=true（默认）：venv 分支经 online_sim_bootstrap 起节点——只把录像/点云
-    # 路径与相机/云台 URL 这几个边界项按离线同款方式覆盖到 /tmp（仿真机没有
-    # config.py 里写死的机载 /home/cat，构造 RtspRecordManager 会直接崩）；
+    # sim_paths=true（默认）：venv 分支经 online_sim_bootstrap 起节点——仅覆盖仿真机没有的
+    # 硬件边界（相机/云台 URL、gpiod）；robot_app 机载路径沿用真机目录结构映射到当前用户
+    # HOME（~/slam_data、~/robot_app_data），与 task_dispatcher/Super-LIO 同源。
     # false：直跑在线脚本原样行为（需本机已建好 /home/cat/slam_data 并 chown）。
     # 两种模式的业务代码完全同一份 task_dispatcher_node.py。
     sim_paths = value_of('sim_paths').lower() == 'true'
@@ -286,7 +286,7 @@ def launch_setup(context, *args, **kwargs):
             cmd = ['bash', '-c', f'taskset -c {cpu_pin} ' + ' '.join(f"'{a}'" for a in cmd)]
         dispatcher = ExecuteProcess(cmd=cmd, output='screen', name='task_dispatcher_node',
                                     additional_env=extra_env, shell=False)
-        runner_desc = f'Python 直跑源码 {py}' + ('（边界路径覆盖到 /tmp）' if sim_paths else '（config 原路径）')
+        runner_desc = f'Python 直跑源码 {py}' + ('（硬件边界覆盖/目录映射到用户 HOME）' if sim_paths else '（config 原路径）')
     else:
         node_kwargs = dict(
             package='task_dispatcher',
