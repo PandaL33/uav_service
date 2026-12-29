@@ -226,6 +226,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private View rightContent;
     private View rightScroll;
     private TextView rightCollapse;
+    private TextView rightTitle;
+    private View rightTabs;
     private TextView tabPanelFlight, tabPanelNav, tabPanelMap;
     private View rightMapSection;
     private int rightTab = 0;
@@ -768,6 +770,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         rightHeader = findViewById(R.id.right_header);
         rightContent = findViewById(R.id.right_content);
         rightCollapse = findViewById(R.id.right_collapse);
+        rightTitle = findViewById(R.id.right_title);
+        rightTabs = findViewById(R.id.right_tabs);
         tabPanelFlight = findViewById(R.id.tab_panel_flight);
         tabPanelNav = findViewById(R.id.tab_panel_nav);
         tabPanelMap = findViewById(R.id.tab_panel_map);
@@ -796,7 +800,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (mapControls != null) {
             // 地图选项各组控件独立成紧凑胶囊条，底板不再铺满整个右侧区域
             mapControls.setBackgroundResource(R.drawable.bg_panel);
-            mapControls.setPadding(dp(6), dp(6), dp(6), dp(6));
+            mapControls.setPadding(dp(4), dp(4), dp(4), dp(4));
             reparentToRight(mapControls, mapSection);
             ViewGroup.LayoutParams clp = mapControls.getLayoutParams();
             clp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -1734,6 +1738,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         toggle.setText(collapsed ? "↧展开" : "↖收起");
         // 右侧两个面板收起时同步收窄宽度，避免遮挡画面
         if (panel == panelRight) {
+            // 收起只显示标题；展开后页签收在标题栏内切换，不再单独占一行
+            if (rightTitle != null) rightTitle.setVisibility(collapsed ? View.VISIBLE : View.GONE);
+            if (rightTabs != null) rightTabs.setVisibility(collapsed ? View.GONE : View.VISIBLE);
             ViewGroup.LayoutParams lp = panel.getLayoutParams();
             int w = dp(collapsed ? 170 : 380);
             if (lp.width != w) {
@@ -3971,7 +3978,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 // 左侧空白区域直接透出地图，不再遮挡
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                         dp(121), dp(135));
-                blp.topMargin = dp(4);
+                blp.topMargin = dp(3);
                 blp.gravity = Gravity.END;
                 btnMapMark.setBackgroundResource(R.drawable.bg_btn_white);
                 btnMapMark.setText("记录当前位置");
@@ -3988,7 +3995,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 if (qp instanceof ViewGroup) ((ViewGroup) qp).removeView(btnMapWpManage);
                 LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                         dp(121), dp(30));
-                mlp.topMargin = dp(4);
+                mlp.topMargin = dp(3);
                 mlp.gravity = Gravity.END;
                 ((LinearLayout) rightMapSection).addView(btnMapWpManage, mlp);
             }
