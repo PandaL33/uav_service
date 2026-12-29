@@ -1607,10 +1607,23 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
     private Telemetry latestTelemetry;
     private void setupCollapse(final TextView toggle, final View panel, final String name) {
-        toggle.setOnClickListener(v -> {
+        View.OnClickListener click = v -> {
             boolean collapsed = Boolean.TRUE.equals(toggle.getTag());
             setPanelCollapsed(toggle, panel, !collapsed);
-        });
+        };
+        toggle.setOnClickListener(click);
+        if (!(panel instanceof ViewGroup)) return;
+        // 整条标题栏都可点击展开/收起，避免只有小号“收起/展开”文字好按
+        ViewGroup group = (ViewGroup) panel;
+        View titleRow = toggle;
+        while (titleRow.getParent() != null && titleRow.getParent() != group) {
+            titleRow = (View) titleRow.getParent();
+        }
+        if (titleRow != toggle) {
+            titleRow.setClickable(true);
+            titleRow.setFocusable(true);
+            titleRow.setOnClickListener(click);
+        }
     }
 
     /** 收起/展开面板内容（保留标题行，含收起/展开按钮） */
