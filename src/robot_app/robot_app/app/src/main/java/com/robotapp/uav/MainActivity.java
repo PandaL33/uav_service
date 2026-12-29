@@ -222,6 +222,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private boolean mapFullscreen;
     // 右上统一控制面板（飞行控制/指点飞行/地图选项）
     private View panelRight;
+    private View rightHeader;
     private View rightContent;
     private View rightScroll;
     private TextView rightCollapse;
@@ -764,6 +765,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     /** 将飞行控制、指点飞行、地图选项合并到右上可折叠框 */
     private void setupRightPanel() {
         panelRight = findViewById(R.id.panel_right);
+        rightHeader = findViewById(R.id.right_header);
         rightContent = findViewById(R.id.right_content);
         rightCollapse = findViewById(R.id.right_collapse);
         tabPanelFlight = findViewById(R.id.tab_panel_flight);
@@ -792,9 +794,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         rightMapSection = mapSection;
         if (mapControls != null) {
-            mapControls.setBackground(null);
-            mapControls.setPadding(0, 0, 0, 0);
+            // 地图选项各组控件独立成紧凑胶囊条，底板不再铺满整个右侧区域
+            mapControls.setBackgroundResource(R.drawable.bg_panel);
+            mapControls.setPadding(dp(6), dp(6), dp(6), dp(6));
             reparentToRight(mapControls, mapSection);
+            ViewGroup.LayoutParams clp = mapControls.getLayoutParams();
+            clp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            mapControls.setLayoutParams(clp);
         }
         if (zclipMap != null) {
             LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(
@@ -858,6 +864,30 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (tabPanelFlight == null) return;
         if (autoMode && idx != 2) idx = 2;
         rightTab = idx;
+        boolean mapTab = idx == 2;
+        // 地图选项：去掉整块半透明底板，仅标题/控件/按钮自身带紧凑背景，避免空白区遮挡地图
+        if (panelRight != null) {
+            if (mapTab) {
+                panelRight.setBackground(null);
+                panelRight.setPadding(0, 0, 0, 0);
+            } else {
+                panelRight.setBackgroundResource(R.drawable.bg_panel);
+                panelRight.setPadding(dp(8), dp(8), dp(8), dp(8));
+            }
+        }
+        if (rightHeader != null) {
+            ViewGroup.LayoutParams hlp = rightHeader.getLayoutParams();
+            if (mapTab) {
+                hlp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                rightHeader.setBackgroundResource(R.drawable.bg_panel);
+                rightHeader.setPadding(dp(10), 0, dp(10), 0);
+            } else {
+                hlp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                rightHeader.setBackground(null);
+                rightHeader.setPadding(0, 0, 0, 0);
+            }
+            rightHeader.setLayoutParams(hlp);
+        }
         styleSeg(tabPanelFlight, idx == 0);
         styleSeg(tabPanelNav, idx == 1);
         styleSeg(tabPanelMap, idx == 2);
@@ -3881,16 +3911,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if (btnMapMark != null) {
                 ViewParent mp = btnMapMark.getParent();
                 if (mp instanceof ViewGroup) ((ViewGroup) mp).removeView(btnMapMark);
-                // 宽度收窄为面板内容宽度的 1/3（面板 380dp - padding 16dp = 364dp），靠右对齐
+                // 改为整行紧凑按钮（不再用 121x135 大块白框，避免左侧留下大块空白遮挡地图）
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                        dp(121), dp(135));
-                blp.topMargin = dp(4);
-                blp.gravity = Gravity.END;
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+                blp.topMargin = dp(6);
                 btnMapMark.setBackgroundResource(R.drawable.bg_btn_white);
                 btnMapMark.setText("记录当前位置");
                 btnMapMark.setTextColor(0xFF475467);
-                btnMapMark.setTextSize(15f);
-                btnMapMark.setPadding(dp(8), 0, dp(8), 0);
+                btnMapMark.setTextSize(16f);
+                btnMapMark.setPadding(dp(10), 0, dp(10), 0);
                 btnMapMark.setGravity(Gravity.CENTER);
                 ((LinearLayout) rightMapSection).addView(btnMapMark, blp);
                 btnMapMark.setVisibility(View.VISIBLE);
@@ -3900,9 +3929,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 ViewParent qp = btnMapWpManage.getParent();
                 if (qp instanceof ViewGroup) ((ViewGroup) qp).removeView(btnMapWpManage);
                 LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                        dp(121), dp(30));
-                mlp.topMargin = dp(4);
-                mlp.gravity = Gravity.END;
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+                mlp.topMargin = dp(6);
                 ((LinearLayout) rightMapSection).addView(btnMapWpManage, mlp);
             }
         }
