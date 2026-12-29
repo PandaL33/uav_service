@@ -1988,15 +1988,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 + sourceLine
                 + "\n创建时间：" + t.createdAt);
 
-        StringBuilder points = new StringBuilder();
-        for (TaskItem.Point p : t.points) {
-            points.append(p.done ? "✓ " : "○ ").append(p.name).append("    ");
-        }
         if (t.buildMap && t.points.isEmpty()) {
             detailPoints.setText("平台建图任务：先在本地建图，再点击「本地上传」选择本地已建地图上传到该任务号（同一地图可用于多个任务号）");
             detailPoints.setVisibility(View.VISIBLE);
         } else {
-            detailPoints.setText("航点 " + t.donePoints() + "/" + t.totalPoints() + "：" + points.toString().trim());
+            // 只显示航点数量，不逐点铺开，避免任务点较多时把下方操作按钮推出可视区域
+            detailPoints.setText("航点数量：" + t.totalPoints() + " 个"
+                    + (t.totalPoints() > 0 ? "（已完成 " + t.donePoints() + "/" + t.totalPoints() + "）" : ""));
             detailPoints.setVisibility(View.VISIBLE);
         }
 
