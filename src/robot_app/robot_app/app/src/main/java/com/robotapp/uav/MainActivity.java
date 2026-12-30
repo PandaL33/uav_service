@@ -4047,12 +4047,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 ViewParent mp = btnMapMark.getParent();
                 if (mp instanceof ViewGroup) ((ViewGroup) mp).removeView(btnMapMark);
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                        0, dp(28), 1f);
-                btnMapMark.setBackgroundResource(R.drawable.bg_btn_dark);
+                        0, dp(135), 1f);
+                // 记录当前位置是特殊功能按键，保留独立的玻璃大按钮样式，不与其他普通按钮对标
+                btnMapMark.setBackgroundResource(R.drawable.bg_btn_glass);
                 btnMapMark.setText("记录当前位置");
-                btnMapMark.setTextColor(0xFFFFFFFF);
-                btnMapMark.setTextSize(12f);
-                btnMapMark.setPadding(dp(6), 0, dp(6), 0);
+                btnMapMark.setTextColor(0xFF1D2939);
+                btnMapMark.setTextSize(15f);
+                btnMapMark.setPadding(dp(8), 0, dp(8), 0);
                 btnMapMark.setGravity(Gravity.CENTER);
                 markRow.addView(btnMapMark, blp);
                 btnMapMark.setVisibility(View.VISIBLE);
