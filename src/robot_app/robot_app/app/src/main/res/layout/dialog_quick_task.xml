@@ -18,7 +18,7 @@
             android:layout_height="wrap_content"
             android:text="现场建任务"
             android:textColor="#101828"
-            android:textSize="21sp"
+            android:textSize="19.5sp"
             android:textStyle="bold" />
 
         <View

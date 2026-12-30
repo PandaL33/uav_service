@@ -810,7 +810,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (zclipMap != null) {
             LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            zlp.topMargin = 6;
+            zlp.topMargin = dp(6);
             if (zclipMap.getParent() instanceof ViewGroup) {
                 ((ViewGroup) zclipMap.getParent()).removeView(zclipMap);
             }
@@ -4036,8 +4036,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 LinearLayout col = new LinearLayout(this);
                 col.setOrientation(LinearLayout.VERTICAL);
                 LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                        0, dp(135), 1f);
-                clp.rightMargin = dp(4);
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                clp.rightMargin = dp(2);
                 markRow.addView(col, clp);
                 LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(28));
@@ -4047,12 +4047,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 ViewParent mp = btnMapMark.getParent();
                 if (mp instanceof ViewGroup) ((ViewGroup) mp).removeView(btnMapMark);
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                        0, dp(135), 1f);
-                btnMapMark.setBackgroundResource(R.drawable.bg_btn_glass);
+                        0, dp(28), 1f);
+                btnMapMark.setBackgroundResource(R.drawable.bg_btn_dark);
                 btnMapMark.setText("记录当前位置");
-                btnMapMark.setTextColor(0xFF1D2939);
-                btnMapMark.setTextSize(15f);
-                btnMapMark.setPadding(dp(8), 0, dp(8), 0);
+                btnMapMark.setTextColor(0xFFFFFFFF);
+                btnMapMark.setTextSize(12f);
+                btnMapMark.setPadding(dp(6), 0, dp(6), 0);
                 btnMapMark.setGravity(Gravity.CENTER);
                 markRow.addView(btnMapMark, blp);
                 btnMapMark.setVisibility(View.VISIBLE);
@@ -5803,7 +5803,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         locAlertBanner.setOrientation(LinearLayout.HORIZONTAL);
         locAlertBanner.setGravity(Gravity.CENTER_VERTICAL);
         locAlertBanner.setBackgroundColor(0xFFD92D20);
-        locAlertBanner.setPadding(24, 14, 16, 14);
+        locAlertBanner.setPadding(dp(12), dp(7), dp(12), dp(7));
         locAlertBanner.setClickable(false);
         locAlertBanner.setFocusable(false);
         LinearLayout textCol = new LinearLayout(this);
@@ -5826,7 +5826,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         close.setText("关闭");
         close.setTextColor(0xFFFFFFFF);
         close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        close.setPadding(18, 10, 8, 10);
+        close.setPadding(dp(12), dp(9), dp(12), dp(9));
+        close.setMinHeight(dp(36));
+        close.setGravity(Gravity.CENTER);
         close.setOnClickListener(v -> {
             if (locAlertBanner != null) locAlertBanner.setVisibility(View.GONE);
             locDriftDismissed = true;

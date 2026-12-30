@@ -435,27 +435,27 @@
                 android:id="@+id/btn_exec_stop"
                 android:layout_width="wrap_content"
                 android:layout_height="45dp"
-                android:layout_marginStart="9dp"
+                android:layout_marginStart="8dp"
                 android:background="@drawable/bg_btn_danger"
                 android:gravity="center"
-                android:paddingStart="18dp"
-                android:paddingEnd="18dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
                 android:text="终止"
                 android:textColor="#FFFFFF"
-                android:textSize="18sp" />
+                android:textSize="17sp" />
 
             <TextView
                 android:id="@+id/btn_exec_close"
                 android:layout_width="wrap_content"
                 android:layout_height="45dp"
-                android:layout_marginStart="9dp"
+                android:layout_marginStart="8dp"
                 android:background="@drawable/bg_btn_white"
                 android:gravity="center"
-                android:paddingStart="18dp"
-                android:paddingEnd="18dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
                 android:text="关闭"
                 android:textColor="#475467"
-                android:textSize="18sp" />
+                android:textSize="17sp" />
         </LinearLayout>
 
         <View

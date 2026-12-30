@@ -47,18 +47,20 @@ public class ZClipPanel extends LinearLayout {
         setClickable(true);
 
         tvTitle = new TextView(context);
-        tvTitle.setTextSize(13f);
+        tvTitle.setTextSize(12f);
         tvTitle.setTextColor(0xFFD0E3FF);
         tvTitle.setText("高度裁剪 · 无点云");
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
         btnReset = new TextView(context);
-        btnReset.setTextSize(13f);
+        btnReset.setTextSize(12f);
         btnReset.setTextColor(Color.WHITE);
         btnReset.setText("重置");
         btnReset.setGravity(Gravity.CENTER);
         btnReset.setBackgroundResource(R.drawable.bg_btn_dark);
-        int px = dp(12), py = dp(4);
-        btnReset.setPadding(px, py, px, py);
+        btnReset.setMinHeight(dp(28));
+        btnReset.setPadding(dp(12), 0, dp(12), 0);
         btnReset.setOnClickListener(v -> {
             if (listener != null && hasData) listener.onReset();
         });
@@ -68,11 +70,15 @@ public class ZClipPanel extends LinearLayout {
         header.setGravity(Gravity.CENTER_VERTICAL);
         LayoutParams titleLp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
         header.addView(tvTitle, titleLp);
-        header.addView(btnReset, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        addView(header, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        resetLp.leftMargin = dp(6);
+        header.addView(btnReset, resetLp);
+        // 标题栏与下方两行滑块区同宽（104dp 标签 + 180dp 滑条），右缘对齐
+        addView(header, new LayoutParams(dp(284), LayoutParams.WRAP_CONTENT));
 
         tvLo = new TextView(context);
-        tvLo.setTextSize(13f);
+        tvLo.setTextSize(12f);
         tvLo.setTextColor(Color.WHITE);
         sbLo = new SeekBar(context);
         sbLo.setMax(SB_MAX);
@@ -93,7 +99,7 @@ public class ZClipPanel extends LinearLayout {
         addView(buildRow(tvLo, sbLo), new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
         tvHi = new TextView(context);
-        tvHi.setTextSize(13f);
+        tvHi.setTextSize(12f);
         tvHi.setTextColor(Color.WHITE);
         sbHi = new SeekBar(context);
         sbHi.setMax(SB_MAX);
