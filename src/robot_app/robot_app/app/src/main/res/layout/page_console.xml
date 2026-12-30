@@ -36,66 +36,62 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
-    <!-- 点云地图叠加选项：并入右上控制框（单行排列） -->
+    <!-- 点云地图叠加选项：两行各自成框，外层不再套大框 -->
     <LinearLayout
         android:id="@+id/map_controls"
-        android:layout_width="wrap_content"
+        android:layout_width="240dp"
         android:layout_height="wrap_content"
-        android:background="@drawable/bg_panel"
         android:orientation="vertical"
-        android:padding="4dp"
         android:visibility="gone">
 
+        <!-- 第一行：视角 / 高度裁剪，等宽分配，整体与上方页签同宽右对齐 -->
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/tv_map_view"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginEnd="2dp"
+                android:layout_width="0dp"
+                android:layout_height="28dp"
+                android:layout_weight="1"
                 android:background="@drawable/bg_btn_dark"
                 android:gravity="center"
-                android:paddingStart="5dp"
-                android:paddingEnd="5dp"
+                android:maxLines="1"
+                android:paddingStart="3dp"
+                android:paddingEnd="3dp"
                 android:text="视角: 俯视"
                 android:textColor="#FFFFFF"
-                android:textSize="11.5sp" />
-
-            <TextView
-                android:id="@+id/tv_map_tf"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginEnd="2dp"
-                android:background="@drawable/bg_camsel"
-                android:gravity="center"
-                android:paddingStart="5dp"
-                android:paddingEnd="5dp"
-                android:text="TF"
-                android:textColor="#FFFFFF"
-                android:textSize="11.5sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/tv_map_clip"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginEnd="2dp"
+                android:layout_width="0dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
                 android:background="@drawable/bg_btn_dark"
                 android:gravity="center"
-                android:paddingStart="5dp"
-                android:paddingEnd="5dp"
+                android:maxLines="1"
                 android:text="高度裁剪"
                 android:textColor="#FFFFFF"
-                android:textSize="11.5sp" />
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 第二行：避障距离 −/值/+，加分按钮加宽便于触屏；框只包这一行 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:background="@drawable/bg_panel"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/tv_map_avoid_dec"
-                android:layout_width="26dp"
-                android:layout_height="26dp"
-                android:layout_marginEnd="1dp"
+                android:layout_width="64dp"
+                android:layout_height="28dp"
                 android:background="@drawable/bg_btn_dark"
                 android:gravity="center"
                 android:text="−"
@@ -104,20 +100,21 @@
 
             <TextView
                 android:id="@+id/tv_map_avoid_val"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginEnd="1dp"
+                android:layout_width="0dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
                 android:gravity="center"
-                android:paddingStart="2dp"
-                android:paddingEnd="2dp"
+                android:maxLines="1"
                 android:text="避障 关闭(0m)"
                 android:textColor="#FFB020"
-                android:textSize="11.5sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/tv_map_avoid_inc"
-                android:layout_width="26dp"
-                android:layout_height="26dp"
+                android:layout_width="64dp"
+                android:layout_height="28dp"
                 android:background="@drawable/bg_btn_dark"
                 android:gravity="center"
                 android:text="+"
@@ -154,7 +151,7 @@
     <!-- 右上统一控制面板：飞行控制 / 指点飞行 / 地图选项，合并为一个可折叠框 -->
     <LinearLayout
         android:id="@+id/panel_right"
-        android:layout_width="380dp"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|end"
         android:layout_marginTop="8dp"
@@ -165,7 +162,7 @@
 
         <LinearLayout
             android:id="@+id/right_header"
-            android:layout_width="match_parent"
+            android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
@@ -173,9 +170,11 @@
             <TextView
                 android:id="@+id/right_collapse"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingEnd="6dp"
-                android:text="↖收起"
+                android:layout_height="28dp"
+                android:gravity="center"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:text="▾ 收起"
                 android:textColor="#98A2B3"
                 android:textSize="15sp" />
 
@@ -183,56 +182,59 @@
                 android:id="@+id/right_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
                 android:text="控制面板"
                 android:textColor="#98A2B3"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 
-            <!-- 三个页签收进标题栏，节省纵向空间 -->
+            <!-- 三个页签收进标题栏，等宽右对齐，节省纵向空间 -->
             <LinearLayout
                 android:id="@+id/right_tabs"
-                android:layout_width="wrap_content"
+                android:layout_width="240dp"
                 android:layout_height="28dp"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="6dp"
                 android:background="@drawable/bg_segm_group"
                 android:orientation="horizontal"
                 android:padding="1.5dp">
 
                 <TextView
                     android:id="@+id/tab_panel_flight"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="match_parent"
+                    android:layout_weight="1"
                     android:background="@drawable/bg_segm"
                     android:gravity="center"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
+                    android:maxLines="1"
                     android:text="飞行控制"
                     android:textColor="#FFFFFF"
-                    android:textSize="13sp" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/tab_panel_nav"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="match_parent"
+                    android:layout_marginStart="2dp"
+                    android:layout_weight="1"
                     android:background="@drawable/bg_segm"
                     android:gravity="center"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
+                    android:maxLines="1"
                     android:text="指点飞行"
                     android:textColor="#FFFFFF"
-                    android:textSize="13sp" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/tab_panel_map"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="match_parent"
+                    android:layout_marginStart="2dp"
+                    android:layout_weight="1"
                     android:background="@drawable/bg_segm"
                     android:gravity="center"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
+                    android:maxLines="1"
                     android:text="地图选项"
                     android:textColor="#FFFFFF"
-                    android:textSize="13sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
 
@@ -271,67 +273,58 @@
         android:padding="4dp">
 
         <LinearLayout
+            android:id="@+id/mini_header"
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/mini_tab_sat"
                 android:layout_width="0dp"
-                android:layout_height="30dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:background="@drawable/bg_segm"
                 android:gravity="center"
                 android:text="卫星"
                 android:textColor="#FFFFFF"
-                android:textSize="13.5sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/mini_tab_cloud"
                 android:layout_width="0dp"
-                android:layout_height="30dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_segm"
+                android:gravity="center"
+                android:text="地图"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/mini_tab_live"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="2dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_segm"
                 android:gravity="center"
                 android:text="点云"
                 android:textColor="#FFFFFF"
-                android:textSize="13.5sp" />
-
-            <TextView
-                android:id="@+id/mini_tab_live"
-                android:layout_width="0dp"
-                android:layout_height="30dp"
-                android:layout_marginStart="2dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_segm"
-                android:gravity="center"
-                android:text="实时点云"
-                android:textColor="#FFFFFF"
-                android:textSize="13.5sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/mini_collapse"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
-                android:background="@drawable/bg_btn_dark"
                 android:gravity="center"
-                android:text="▾"
-                android:textColor="#FFFFFF"
-                android:textSize="16sp" />
-
-            <TextView
-                android:id="@+id/mini_expand"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_marginStart="3dp"
-                android:background="@drawable/bg_camsel"
-                android:gravity="center"
-                android:text="⛶"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp" />
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:text="▾ 收起"
+                android:textColor="#98A2B3"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <FrameLayout
@@ -356,91 +349,86 @@
         android:visibility="gone">
 
         <LinearLayout
+            android:id="@+id/mini2_header"
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/mini2_tab_video"
                 android:layout_width="0dp"
-                android:layout_height="30dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:autoSizeMaxTextSize="13.5sp"
+                android:autoSizeMaxTextSize="12sp"
                 android:autoSizeMinTextSize="8.5sp"
                 android:autoSizeTextType="uniform"
                 android:background="@drawable/bg_segm"
                 android:gravity="center"
                 android:maxLines="1"
                 android:text="画面"
-                android:textColor="#FFFFFF" />
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/mini2_tab_sat"
                 android:layout_width="0dp"
-                android:layout_height="30dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="2dp"
                 android:layout_weight="1"
-                android:autoSizeMaxTextSize="13.5sp"
+                android:autoSizeMaxTextSize="12sp"
                 android:autoSizeMinTextSize="8.5sp"
                 android:autoSizeTextType="uniform"
                 android:background="@drawable/bg_segm"
                 android:gravity="center"
                 android:maxLines="1"
                 android:text="卫星"
-                android:textColor="#FFFFFF" />
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/mini2_tab_cloud"
                 android:layout_width="0dp"
-                android:layout_height="30dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="2dp"
                 android:layout_weight="1"
-                android:autoSizeMaxTextSize="13.5sp"
+                android:autoSizeMaxTextSize="12sp"
+                android:autoSizeMinTextSize="8.5sp"
+                android:autoSizeTextType="uniform"
+                android:background="@drawable/bg_segm"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="地图"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/mini2_tab_live"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:autoSizeMaxTextSize="12sp"
                 android:autoSizeMinTextSize="8.5sp"
                 android:autoSizeTextType="uniform"
                 android:background="@drawable/bg_segm"
                 android:gravity="center"
                 android:maxLines="1"
                 android:text="点云"
-                android:textColor="#FFFFFF" />
-
-            <TextView
-                android:id="@+id/mini2_tab_live"
-                android:layout_width="0dp"
-                android:layout_height="30dp"
-                android:layout_marginStart="2dp"
-                android:layout_weight="1"
-                android:autoSizeMaxTextSize="13.5sp"
-                android:autoSizeMinTextSize="8.5sp"
-                android:autoSizeTextType="uniform"
-                android:background="@drawable/bg_segm"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="实时点云"
-                android:textColor="#FFFFFF" />
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/mini2_collapse"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
-                android:background="@drawable/bg_btn_dark"
                 android:gravity="center"
-                android:text="▾"
-                android:textColor="#FFFFFF"
-                android:textSize="16sp" />
-
-            <TextView
-                android:id="@+id/mini2_expand"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_marginStart="3dp"
-                android:background="@drawable/bg_camsel"
-                android:gravity="center"
-                android:text="⛶"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp" />
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:text="▾ 收起"
+                android:textColor="#98A2B3"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <FrameLayout
@@ -535,7 +523,7 @@
                     android:layout_height="wrap_content"
                     android:text="@string/altitude"
                     android:textColor="#98A2B3"
-                    android:textSize="14.5sp" />
+                    android:textSize="15sp" />
 
                 <TextView
                     android:id="@+id/tv_alt"
@@ -560,7 +548,7 @@
                     android:layout_height="wrap_content"
                     android:text="@string/distance"
                     android:textColor="#98A2B3"
-                    android:textSize="14.5sp" />
+                    android:textSize="15sp" />
 
                 <TextView
                     android:id="@+id/tv_dist"
@@ -592,7 +580,7 @@
                     android:layout_height="wrap_content"
                     android:text="@string/speed"
                     android:textColor="#98A2B3"
-                    android:textSize="14.5sp" />
+                    android:textSize="15sp" />
 
                 <TextView
                     android:id="@+id/tv_speed"
@@ -617,7 +605,7 @@
                     android:layout_height="wrap_content"
                     android:text="@string/heading"
                     android:textColor="#98A2B3"
-                    android:textSize="14.5sp" />
+                    android:textSize="15sp" />
 
                 <TextView
                     android:id="@+id/tv_heading"
@@ -647,7 +635,7 @@
             android:layout_marginTop="3dp"
             android:text="建图服务: 关闭 · 导航服务: 关闭"
             android:textColor="#98A2B3"
-            android:textSize="12.5sp" />
+            android:textSize="12sp" />
 
     </LinearLayout>
 
@@ -691,19 +679,19 @@
                 android:paddingEnd="6dp"
                 android:text="@string/collapse"
                 android:textColor="#98A2B3"
-                android:textSize="16.5sp" />
+                android:textSize="16sp" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/btn_takeoff"
             android:layout_width="match_parent"
-            android:layout_height="36dp"
+            android:layout_height="28dp"
             android:layout_marginTop="6dp"
             android:background="@drawable/bg_btn_primary"
             android:gravity="center"
             android:text="@string/takeoff"
             android:textColor="#FFFFFF"
-            android:textSize="17sp" />
+            android:textSize="12sp" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -714,25 +702,25 @@
             <TextView
                 android:id="@+id/btn_rtl"
                 android:layout_width="0dp"
-                android:layout_height="36dp"
+                android:layout_height="28dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_btn_dark"
                 android:gravity="center"
                 android:text="@string/rtl"
                 android:textColor="#E4E7EC"
-                android:textSize="17sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/btn_hover"
                 android:layout_width="0dp"
-                android:layout_height="36dp"
+                android:layout_height="28dp"
                 android:layout_marginStart="12dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_btn_dark"
                 android:gravity="center"
                 android:text="@string/hover"
                 android:textColor="#E4E7EC"
-                android:textSize="17sp" />
+                android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
     <!-- 指点飞行浮层（锚定屏幕右下角，收起后标题留在右下角） -->
@@ -740,8 +728,8 @@
         android:id="@+id/panel_nav"
         android:layout_width="375dp"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|end"
-        android:layout_marginBottom="15dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="15dp"
         android:layout_marginEnd="21dp"
         android:background="@drawable/bg_panel"
         android:orientation="vertical"
@@ -749,7 +737,7 @@
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="43dp"
+            android:layout_height="31dp"
             android:layout_marginTop="9dp"
             android:background="@drawable/bg_segm_group"
             android:orientation="horizontal"
@@ -758,24 +746,24 @@
             <TextView
                 android:id="@+id/btn_nav_wp"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="28dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_segm"
                 android:gravity="center"
                 android:text="@string/nav_wp"
                 android:textColor="#D0D5DD"
-                android:textSize="18sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/btn_nav_tmp"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="28dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_segm"
                 android:gravity="center"
                 android:text="@string/nav_tmp"
                 android:textColor="#D0D5DD"
-                android:textSize="18sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -788,7 +776,7 @@
             <TextView
                 android:id="@+id/tv_nav_wp"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="28dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_stepper"
                 android:gravity="center_vertical"
@@ -796,18 +784,18 @@
                 android:paddingEnd="12dp"
                 android:text="P-01 入口 ▾"
                 android:textColor="#FFFFFF"
-                android:textSize="19.5sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/btn_go_wp"
                 android:layout_width="114dp"
-                android:layout_height="40dp"
+                android:layout_height="28dp"
                 android:layout_marginStart="12dp"
                 android:background="@drawable/bg_btn_primary"
                 android:gravity="center"
                 android:text="@string/go"
                 android:textColor="#FFFFFF"
-                android:textSize="17sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
 
@@ -841,22 +829,22 @@
                     android:layout_height="wrap_content"
                     android:text="X"
                     android:textColor="#D0E3FF"
-                    android:textSize="17sp" />
+                    android:textSize="12sp" />
                 <TextView
                     android:id="@+id/btn_nav_x_dec"
                     android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_height="28dp"
                     android:layout_marginStart="4dp"
                     android:background="@drawable/bg_stepper"
                     android:gravity="center"
                     android:text="-"
                     android:textColor="#FFFFFF"
-                    android:textSize="20sp" />
+                    android:textSize="15sp" />
 
                 <EditText
                     android:id="@+id/et_nav_x"
                     android:layout_width="56dp"
-                    android:layout_height="36dp"
+                    android:layout_height="28dp"
                     android:layout_marginStart="4dp"
                     android:background="@drawable/bg_stepper"
                     android:gravity="center"
@@ -864,18 +852,18 @@
                     android:singleLine="true"
                     android:text="0.0"
                     android:textColor="#FFFFFF"
-                    android:textSize="15sp" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/btn_nav_x_inc"
                     android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_height="28dp"
                     android:layout_marginStart="4dp"
                     android:background="@drawable/bg_stepper"
                     android:gravity="center"
                     android:text="+"
                     android:textColor="#FFFFFF"
-                    android:textSize="20sp" />
+                    android:textSize="15sp" />
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -883,7 +871,7 @@
                     android:layout_marginStart="4dp"
                     android:text="m"
                     android:textColor="#98A2B3"
-                    android:textSize="14sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <LinearLayout
@@ -898,22 +886,22 @@
                     android:layout_height="wrap_content"
                     android:text="Y"
                     android:textColor="#D0E3FF"
-                    android:textSize="17sp" />
+                    android:textSize="12sp" />
                 <TextView
                     android:id="@+id/btn_nav_y_dec"
                     android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_height="28dp"
                     android:layout_marginStart="4dp"
                     android:background="@drawable/bg_stepper"
                     android:gravity="center"
                     android:text="-"
                     android:textColor="#FFFFFF"
-                    android:textSize="20sp" />
+                    android:textSize="15sp" />
 
                 <EditText
                     android:id="@+id/et_nav_y"
                     android:layout_width="56dp"
-                    android:layout_height="36dp"
+                    android:layout_height="28dp"
                     android:layout_marginStart="4dp"
                     android:background="@drawable/bg_stepper"
                     android:gravity="center"
@@ -921,18 +909,18 @@
                     android:singleLine="true"
                     android:text="0.0"
                     android:textColor="#FFFFFF"
-                    android:textSize="15sp" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/btn_nav_y_inc"
                     android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_height="28dp"
                     android:layout_marginStart="4dp"
                     android:background="@drawable/bg_stepper"
                     android:gravity="center"
                     android:text="+"
                     android:textColor="#FFFFFF"
-                    android:textSize="20sp" />
+                    android:textSize="15sp" />
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -940,7 +928,7 @@
                     android:layout_marginStart="4dp"
                     android:text="m"
                     android:textColor="#98A2B3"
-                    android:textSize="14sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <LinearLayout
@@ -955,22 +943,22 @@
                     android:layout_height="wrap_content"
                     android:text="Z"
                     android:textColor="#D0E3FF"
-                    android:textSize="17sp" />
+                    android:textSize="12sp" />
                 <TextView
                     android:id="@+id/btn_nav_dec"
                     android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_height="28dp"
                     android:layout_marginStart="4dp"
                     android:background="@drawable/bg_stepper"
                     android:gravity="center"
                     android:text="-"
                     android:textColor="#FFFFFF"
-                    android:textSize="20sp" />
+                    android:textSize="15sp" />
 
                 <EditText
                     android:id="@+id/et_nav_height"
                     android:layout_width="56dp"
-                    android:layout_height="36dp"
+                    android:layout_height="28dp"
                     android:layout_marginStart="4dp"
                     android:background="@drawable/bg_stepper"
                     android:gravity="center"
@@ -978,18 +966,18 @@
                     android:singleLine="true"
                     android:text="3"
                     android:textColor="#FFFFFF"
-                    android:textSize="15sp" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/btn_nav_inc"
                     android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_height="28dp"
                     android:layout_marginStart="4dp"
                     android:background="@drawable/bg_stepper"
                     android:gravity="center"
                     android:text="+"
                     android:textColor="#FFFFFF"
-                    android:textSize="20sp" />
+                    android:textSize="15sp" />
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -997,7 +985,7 @@
                     android:layout_marginStart="4dp"
                     android:text="m"
                     android:textColor="#98A2B3"
-                    android:textSize="14sp" />
+                    android:textSize="12sp" />
 
             </LinearLayout>
                 </LinearLayout>
@@ -1013,23 +1001,23 @@
                     <TextView
                         android:id="@+id/btn_add_wp"
                         android:layout_width="match_parent"
-                        android:layout_height="52dp"
+                        android:layout_height="28dp"
                         android:background="@drawable/bg_btn_primary"
                         android:gravity="center"
                         android:text="添加航点"
                         android:textColor="#FFFFFF"
-                        android:textSize="15sp" />
+                        android:textSize="12sp" />
 
                     <TextView
                         android:id="@+id/btn_go_tmp"
                         android:layout_width="match_parent"
-                        android:layout_height="52dp"
+                        android:layout_height="28dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_btn_primary"
                         android:gravity="center"
                         android:text="@string/go"
                         android:textColor="#FFFFFF"
-                        android:textSize="16sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
             </LinearLayout>
@@ -1062,7 +1050,7 @@
                 android:paddingEnd="6dp"
                 android:text="@string/collapse"
                 android:textColor="#98A2B3"
-                android:textSize="16.5sp" />
+                android:textSize="16sp" />
         </LinearLayout>
 
     </LinearLayout>
@@ -1106,7 +1094,7 @@
                 android:paddingEnd="6dp"
                 android:text="@string/collapse"
                 android:textColor="#98A2B3"
-                android:textSize="16.5sp" />
+                android:textSize="16sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -1207,6 +1195,6 @@
         android:paddingBottom="12dp"
         android:text="已紧急制动 · 设备已停桨悬停，等待地面指令"
         android:textColor="#FFFFFF"
-        android:textSize="19.5sp"
+        android:textSize="20sp"
         android:visibility="gone" />
 </FrameLayout>

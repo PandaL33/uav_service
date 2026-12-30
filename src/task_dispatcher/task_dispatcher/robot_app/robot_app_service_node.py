@@ -123,6 +123,10 @@ class RobotAppServiceNode(Node):
             self, self.fc, self.telemetry, self.goal_executor, self.events, self.cruise)
         self.cruise.set_instant(self.instant)
         self.pcd = PcdPublisher(self)
+        # 点云详情下发队列：最新请求覆盖旧请求（切换任务/地图时避免旧地图继续下发被 App 误收）
+        self._cloud_file_lock = threading.Lock()
+        self._cloud_file_pending = None
+        self._cloud_file_worker = None
         self.map_manager = MapManager()
         self.grid_pcd = GridPcdCache(self)
         self.mapping = MappingManager(self, self.telemetry, self.events, self.pcd,
@@ -542,7 +546,7 @@ class RobotAppServiceNode(Node):
         path, err = self._resolve_archive_file(rel)
         if err:
             return False, err
-        threading.Thread(target=self._publish_cloud_file, args=(str(path),), daemon=True).start()
+        self._request_cloud_file(str(path))
         return True, '开始下发点云文件: ' + rel
 
     def _handle_cloud_del(self, parts):
@@ -567,13 +571,33 @@ class RobotAppServiceNode(Node):
         self.get_logger().info(f'点云文件已删除: {path}')
         return True, '已删除: ' + rel
 
-    def _publish_cloud_file(self, path):
+    def _request_cloud_file(self, path):
+        """排队下发点云详情文件：只保留最新请求，并中止正在下发的旧请求。"""
+        with self._cloud_file_lock:
+            self._cloud_file_pending = (path, self.pcd.begin_cloud_file_request())
+            if self._cloud_file_worker is None or not self._cloud_file_worker.is_alive():
+                self._cloud_file_worker = threading.Thread(
+                    target=self._cloud_file_loop, daemon=True)
+                self._cloud_file_worker.start()
+
+    def _cloud_file_loop(self):
+        while True:
+            with self._cloud_file_lock:
+                task = self._cloud_file_pending
+                self._cloud_file_pending = None
+                if not task:
+                    self._cloud_file_worker = None
+                    return
+            path, token = task
+            self._publish_cloud_file(path, token)
+
+    def _publish_cloud_file(self, path, token=None):
         try:
-            n = self.pcd.publish_pcd_file(path)
+            n = self.pcd.publish_pcd_file(path, token=token)
             if n == -1:
                 self.get_logger().warning('上一轮点云文件下发未结束，忽略本次请求')
             elif n == 0:
-                self.get_logger().warning('点云文件下发失败或为空: ' + path)
+                self.get_logger().warning('点云文件下发失败、为空或被新请求取代: ' + path)
         except Exception as e:
             self.get_logger().error(f'点云文件发布失败: {e}')
 
@@ -897,8 +921,7 @@ class RobotAppServiceNode(Node):
         record, err = self._get_map_record(md5v)
         if err:
             return False, err
-        threading.Thread(target=self._publish_cloud_file,
-                         args=(record['pcd_path'],), daemon=True).start()
+        self._request_cloud_file(record['pcd_path'])
         return True, '开始下发地图点云: ' + record.get('name', md5v)
 
     def _handle_map_select(self, md5v):

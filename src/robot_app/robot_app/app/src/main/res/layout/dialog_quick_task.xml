@@ -192,62 +192,6 @@
                 android:id="@+id/qt_map"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
-
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="bottom|start"
-                android:layout_margin="12dp"
-                android:background="@drawable/bg_osd"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="12dp"
-                android:paddingTop="6dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="6dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="高度（米）"
-                    android:textColor="#D0E3FF"
-                    android:textSize="15sp" />
-
-                <TextView
-                    android:id="@+id/btn_qt_dec"
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:layout_marginStart="9dp"
-                    android:background="@drawable/bg_stepper"
-                    android:gravity="center"
-                    android:text="−"
-                    android:textColor="#FFFFFF"
-                    android:textSize="21sp" />
-
-                <EditText
-                    android:id="@+id/et_qt_height"
-                    android:layout_width="57dp"
-                    android:layout_height="42dp"
-                    android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_stepper"
-                    android:gravity="center"
-                    android:inputType="numberDecimal"
-                    android:singleLine="true"
-                    android:text="3"
-                    android:textColor="#FFFFFF"
-                    android:textSize="16.5sp" />
-
-                <TextView
-                    android:id="@+id/btn_qt_inc"
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_stepper"
-                    android:gravity="center"
-                    android:text="+"
-                    android:textColor="#FFFFFF"
-                    android:textSize="21sp" />
-            </LinearLayout>
         </FrameLayout>
     </LinearLayout>
 

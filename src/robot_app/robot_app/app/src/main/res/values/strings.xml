@@ -16,7 +16,7 @@
     <string name="manual">手动</string>
     <string name="auto">自动</string>
     <string name="telemetry">遥测数据</string>
-    <string name="collapse">↖收起</string>
+    <string name="collapse">▾ 收起</string>
     <string name="altitude">高度</string>
     <string name="distance">距离</string>
     <string name="speed">速度</string>

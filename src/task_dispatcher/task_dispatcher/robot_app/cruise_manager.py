@@ -244,12 +244,11 @@ class CruiseManager:
             # 切位置模式（与 uav_service _execute_task_thread 一致）
             self.fc.engage_position_mode()
 
-            # 启动导航服务
-            logger.info('启动ego_planner.service服务...')
+            # 启动导航服务（后台轮询并每秒上报启动进度，避免长时间无反馈后突然起飞）
             self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
                                 message='正在启动导航服务 ego_planner…')
-            subprocess.run(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER], timeout=260)
-            logger.info('启动ego_planner.service服务操作完成')
+            if not self._start_ego_planner_service(task_id):
+                return
             self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
                                 message='导航服务已就绪，开始前往航点')
 
@@ -556,6 +555,36 @@ class CruiseManager:
         except Exception:
             pass
         return None
+
+    def _start_ego_planner_service(self, task_id: str) -> bool:
+        """启动 ego_planner：Popen 轮询，每秒发布一次启动中进度事件。
+
+        返回 False 表示启动期间任务被终止/替换；超时或 systemctl 失败抛异常。
+        """
+        logger.info('启动ego_planner.service服务...')
+        start_t = time.monotonic()
+        last_report = -1
+        proc = subprocess.Popen(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER])
+        while proc.poll() is None:
+            if self._stop_requested or not self.is_executing \
+                    or self.current_task_id != task_id:
+                logger.info(f'任务{task_id}在启动导航服务阶段被终止，停止等待')
+                return False
+            elapsed = int(time.monotonic() - start_t)
+            if elapsed > 260:
+                proc.kill()
+                raise RuntimeError('启动导航服务 ego_planner 超时（260s）')
+            if elapsed != last_report:
+                last_report = elapsed
+                self.events.publish(
+                    task_id, TaskEvent.IN_PROGRESS, progress=0,
+                    message=f'正在启动导航服务 ego_planner… 已等待 {elapsed}s')
+            time.sleep(0.2)
+        rc = proc.returncode
+        if rc != 0:
+            raise RuntimeError(f'启动导航服务 ego_planner 失败（systemctl exit={rc}）')
+        logger.info(f'启动ego_planner.service服务操作完成，耗时 {time.monotonic() - start_t:.1f}s')
+        return True
 
     def _stop_ego_planner_service(self):
         logger.info('停止ego_planner.service服务...')

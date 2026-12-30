@@ -71,6 +71,7 @@ class PcdPublisher:
         self.cloud_file_pub = node.create_publisher(String, TOPIC_CLOUD_FILE, cloud_qos)
         self._cloud_file_lock = threading.Lock()
         self._cloud_file_publishing = False
+        self._cloud_file_gen = 0
 
         # 地图栅格图按需下发（RELIABLE + VOLATILE，单帧 base64 JSON，MAP:IMG:<md5> 触发）
         map_img_qos = QoSProfile(
@@ -94,12 +95,12 @@ class PcdPublisher:
 
     @staticmethod
     def _sample_bspline(pos_pts, knots, order, samples=PLAN_PATH_SAMPLE):
-        """对均匀三次 B 样条（knots 为完整节点向量）做 de Boor 采样，返回 [(x,y), ...]。"""
+        """对均匀三次 B 样条（knots 为完整节点向量）做 de Boor 采样，返回 [(x,y,z), ...]。"""
         n = len(pos_pts)
         if n == 0:
             return []
         if n == 1:
-            return [(float(pos_pts[0].x), float(pos_pts[0].y))]
+            return [(float(pos_pts[0].x), float(pos_pts[0].y), float(pos_pts[0].z))]
         try:
             p = int(order)
             if p < 1 or not knots or len(knots) < n + p + 1:
@@ -108,7 +109,7 @@ class PcdPublisher:
             u1 = float(knots[n])
             if u1 <= u0:
                 raise ValueError('knots range invalid')
-            ctrl = [(float(pt.x), float(pt.y)) for pt in pos_pts]
+            ctrl = [(float(pt.x), float(pt.y), float(pt.z)) for pt in pos_pts]
 
             def eval_at(u):
                 k = p
@@ -122,7 +123,7 @@ class PcdPublisher:
                         i = k - p + j
                         denom = float(knots[i + p + 1 - r]) - float(knots[i])
                         a = 0.0 if abs(denom) < 1e-12 else (u - float(knots[i])) / denom
-                        for axis in (0, 1):
+                        for axis in (0, 1, 2):
                             d[j][axis] = (1.0 - a) * d[j - 1][axis] + a * d[j][axis]
                 return d[p]
 
@@ -133,7 +134,7 @@ class PcdPublisher:
             return out
         except Exception:
             # 参数异常时退化为控制点折线，保证 App 至少能看到规划走向
-            return [(float(pt.x), float(pt.y)) for pt in pos_pts]
+            return [(float(pt.x), float(pt.y), float(pt.z)) for pt in pos_pts]
 
     def _plan_bspline_cb(self, msg):
         try:
@@ -147,7 +148,8 @@ class PcdPublisher:
             payload = {
                 'id': int(getattr(msg, 'traj_id', 0)),
                 'n': len(pts),
-                'p': [[round(float(x), 2), round(float(y), 2)] for x, y in pts],
+                'p': [[round(float(x), 2), round(float(y), 2), round(float(z), 2)]
+                      for x, y, z in pts],
             }
             self.plan_path_pub.publish(String(data=json.dumps(payload, separators=(',', ':'))))
         except Exception as exc:
@@ -168,18 +170,28 @@ class PcdPublisher:
         self.pcl_pose_pub.publish(String(data=payload))
 
     # ------------------------------------------------------------ 点云发布
+    def begin_cloud_file_request(self) -> int:
+        """登记一次新的点云详情请求并返回序号；此前的请求（含正在下发的）随即失效。"""
+        with self._cloud_file_lock:
+            self._cloud_file_gen += 1
+            return self._cloud_file_gen
+
     def publish_pcd_file(self, path, chunk_pts=PCD_CHUNK_POINTS,
                          cell=CLOUD_FILE_VOXEL_CELL,
-                         max_points=CLOUD_FILE_MAX_POINTS) -> int:
+                         max_points=CLOUD_FILE_MAX_POINTS,
+                         token=None) -> int:
         """按需下发归档点云文件（1.5m 体素降采样），协议与 publish_pcd_map 一致。
 
-        返回：>0 发布点数；-1 已有下发任务占用；0 失败/为空。阻塞，任务线程调用。
+        token 为 begin_cloud_file_request 返回的序号：一旦有更新的请求，本轮下发立即中止。
+        返回：>0 发布点数；-1 已有下发任务占用；0 失败/为空/被新请求取代。阻塞，任务线程调用。
         """
         with self._cloud_file_lock:
             if self._cloud_file_publishing:
                 self.node.get_logger().warning(f'点云下发进行中，忽略请求: {path}')
                 return -1
             self._cloud_file_publishing = True
+            if token is None:
+                token = self._cloud_file_gen
         try:
             try:
                 pts, raw_n, cell_eff = self._load_pcd(path, cell, max_points)
@@ -193,10 +205,17 @@ class PcdPublisher:
             self.node.get_logger().info(
                 f'点云详情降采样完成: 原始 {raw_n} 点 -> {n} 点（体素 {cell_eff:.2f}m）')
 
+            if token != self._cloud_file_gen:
+                self.node.get_logger().info(f'点云下发已被新请求取代，放弃: {path}')
+                return 0
             chunks = (n + chunk_pts - 1) // chunk_pts
             self.cloud_file_pub.publish(String(data=json.dumps(
                 {'t': 'meta', 'n': n, 'c': chunks, 'cp': chunk_pts})))
             for ci in range(chunks):
+                if token != self._cloud_file_gen:
+                    self.node.get_logger().info(
+                        f'点云下发被新请求取代，中止: {path}（已发 {ci}/{chunks} 块）')
+                    return 0
                 part = pts[ci * chunk_pts:(ci + 1) * chunk_pts]
                 flat = [round(v, 2) for p in part for v in p]
                 self.cloud_file_pub.publish(

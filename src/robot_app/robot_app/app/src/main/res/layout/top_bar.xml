@@ -96,9 +96,9 @@
             android:gravity="center"
             android:paddingStart="9dp"
             android:paddingEnd="9dp"
-            android:text="实时点云"
+            android:text="☁ 点云"
             android:textColor="@color/seg_text"
-            android:textSize="16sp" />
+            android:textSize="17sp" />
     </LinearLayout>
 
     <TextView

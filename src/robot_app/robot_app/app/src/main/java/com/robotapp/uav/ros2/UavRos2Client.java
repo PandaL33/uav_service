@@ -56,6 +56,11 @@ public interface UavRos2Client {
         /** /robot_app/plan_path 规划器 B 样条轨迹采样点（世界坐标 ENU 米，用于点云地图叠加） */
         default void onPlanPath(float[] xs, float[] ys, int trajId) {
         }
+
+        /** 含高度 z 的规划轨迹采样点（z 缺失时为 NaN，由视图回退投影高度） */
+        default void onPlanPath(float[] xs, float[] ys, float[] zs, int trajId) {
+            onPlanPath(xs, ys, trajId);
+        }
     }
 
     interface CommandCallback {

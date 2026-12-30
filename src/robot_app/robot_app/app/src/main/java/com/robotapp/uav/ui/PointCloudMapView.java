@@ -50,6 +50,8 @@ public class PointCloudMapView extends View {
     private float centerX, centerY;
     private float cyaw = 1f, syaw = 0f, sinE = 1f, cosE = 0f;
     private boolean fitDone = true;
+    /** 用户手动调整过视角（旋转/缩放/平移）后，后续点云刷新不再自动适配，避免画面自己跳 */
+    private boolean userViewAdjusted = false;
     private boolean dirty = true;
     private Bitmap cache;
     private int cacheW, cacheH;
@@ -60,7 +62,7 @@ public class PointCloudMapView extends View {
     private boolean hasTemp;
     private float tempNX, tempNY, tempH;
     private float deviceMarkX = 0.5f, deviceMarkY = 0.5f, deviceHeading;
-    private float deviceWx, deviceWy;
+    private float deviceWx, deviceWy, deviceZ;
     private boolean deviceMeters;
     private float[] wpNX, wpNY;
     private float[] wpZ;
@@ -95,13 +97,13 @@ public class PointCloudMapView extends View {
     private final Paint avoidStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint avoidPoint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint avoidText = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private boolean showTf = true;
+    private boolean showTf = false;
     private final Paint tfPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tfText = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private float[] trailX, trailY;
+    private float[] trailX, trailY, trailZ;
     private int trailN;
     private final Paint trailPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private float[] planX, planY;
+    private float[] planX, planY, planZ;
     private int planN;
     private final Paint planPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     /** 视角：0=全图俯视 1=跟随设备 2=机头朝上 */
@@ -192,6 +194,7 @@ public class PointCloudMapView extends View {
                         panX = fx - (fx - panX) * k;
                         panY = fy - (fy - panY) * k;
                         scale = next;
+                        userViewAdjusted = true;
                         dirty = true;
                         invalidate();
                         return true;
@@ -209,6 +212,7 @@ public class PointCloudMapView extends View {
                 // 俯仰允许 0°（水平视角）~90°（正俯视）
                 yawDeg -= dx * 0.35f;
                 elevDeg = Math.max(0f, Math.min(90f, elevDeg - dy * 0.25f));
+                userViewAdjusted = true;
                 dirty = true;
                 invalidate();
                 return true;
@@ -220,6 +224,7 @@ public class PointCloudMapView extends View {
                 elevDeg = 90f;
                 panX = 0f;
                 panY = 0f;
+                userViewAdjusted = false;
                 fitDone = false;
                 dirty = true;
                 invalidate();
@@ -250,6 +255,7 @@ public class PointCloudMapView extends View {
 
     /** 收到完整点云（xyz 平铺数组）。 */
     public void setCloud(float[] xyz, int count) {
+        boolean wasEmpty = this.cloud == null || this.pointCount <= 0;
         this.cloud = xyz;
         this.pointCount = count;
         pcdRecv = -1; // 收齐本次传输，进度条随新地图复位
@@ -294,7 +300,8 @@ public class PointCloudMapView extends View {
         }
         colors = new int[count];
         applyZColors();
-        fitDone = false;
+        // 首次有点云、或用户还没手动调过视角时才自动适配；点云重复下发不再打断用户操作
+        if (wasEmpty || !userViewAdjusted) fitDone = false;
         dirty = true;
         invalidate();
     }
@@ -555,6 +562,11 @@ public class PointCloudMapView extends View {
 
     /** 设置无人机标记（点云原始米制坐标，与 /pcl_pose 同帧；坐标无效时隐藏标记） */
     public void setDevicePositionMeters(float x, float y, float headingDeg, String label) {
+        setDevicePositionMeters(x, y, Float.NaN, headingDeg, label);
+    }
+
+    /** 含高度（点云帧 z 米）的无人机标记，箭头按实际高度投影，不再贴在点云地面 */
+    public void setDevicePositionMeters(float x, float y, float z, float headingDeg, String label) {
         if (Float.isNaN(x) || Float.isNaN(y)) {
             deviceMarkVisible = false;
             if (viewMode == 2) dirty = true;
@@ -563,6 +575,7 @@ public class PointCloudMapView extends View {
         }
         deviceWx = x;
         deviceWy = y;
+        deviceZ = Float.isNaN(z) ? 0f : z;
         deviceMeters = true;
         deviceHeading = headingDeg;
         deviceLabel = label != null ? label : "Uav";
@@ -600,16 +613,28 @@ public class PointCloudMapView extends View {
 
     /** 实际飞行轨迹（点云世界坐标，米） */
     public void setFlightTrail(float[] xs, float[] ys) {
+        setFlightTrail(xs, ys, null);
+    }
+
+    /** 实际飞行轨迹（含每点高度 z 米，世界坐标） */
+    public void setFlightTrail(float[] xs, float[] ys, float[] zs) {
         trailX = xs;
         trailY = ys;
+        trailZ = zs;
         trailN = xs != null && ys != null ? Math.min(xs.length, ys.length) : 0;
         invalidate();
     }
 
     /** 规划器输出轨迹采样点（点云世界坐标，米） */
     public void setPlanPath(float[] xs, float[] ys) {
+        setPlanPath(xs, ys, null);
+    }
+
+    /** 规划器输出轨迹采样点（含每点高度 z 米，世界坐标） */
+    public void setPlanPath(float[] xs, float[] ys, float[] zs) {
         planX = xs;
         planY = ys;
+        planZ = zs;
         planN = xs != null && ys != null ? Math.min(xs.length, ys.length) : 0;
         invalidate();
     }
@@ -626,6 +651,11 @@ public class PointCloudMapView extends View {
         return deviceMeters ? deviceWy : (deviceMarkY - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
     }
 
+    /** 设备在点云帧中的高度（米），归一化帧无高度信息时按地面处理 */
+    private float deviceWorldZ() {
+        return deviceMeters ? deviceZ : 0f;
+    }
+
     private float followShiftX() {
         if (viewMode == 0 || !hasDevicePos()) return 0f;
         float sx = projX(deviceWorldX(), deviceWorldY());
@@ -634,7 +664,7 @@ public class PointCloudMapView extends View {
 
     private float followShiftY() {
         if (viewMode == 0 || !hasDevicePos()) return 0f;
-        float sy = projY(deviceWorldX(), deviceWorldY(), 0f);
+        float sy = projY(deviceWorldX(), deviceWorldY(), deviceWorldZ());
         return getHeight() / 2f - sy;
     }
 
@@ -680,19 +710,21 @@ public class PointCloudMapView extends View {
 
     private void drawWaypoints(Canvas canvas) {
         if (wpCount == 0 || cloud == null || scale <= 0f) return;
-        // 航点与航线统一投影到地面(z=0)，与飞机标记、ego 规划线、飞行轨迹保持同一高度基准
+        // 航点与航线按各点实际高度投影到点云上
         for (int i = 1; i < wpCount; i++) {
             float ax = (wpNX[i - 1] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float ay = (wpNY[i - 1] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+            float az = waypointZ(i - 1);
             float bx = (wpNX[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float by = (wpNY[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-            canvas.drawLine(projX(ax, ay), projY(ax, ay, 0f),
-                    projX(bx, by), projY(bx, by, 0f), wpLine);
+            float bz = waypointZ(i);
+            canvas.drawLine(projX(ax, ay), projY(ax, ay, az),
+                    projX(bx, by), projY(bx, by, bz), wpLine);
         }
         for (int i = 0; i < wpCount; i++) {
             float wx = (wpNX[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
             float wy = (wpNY[i] - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-            float wz = 0f;
+            float wz = waypointZ(i);
             float sx = projX(wx, wy);
             float sy = projY(wx, wy, wz);
             // 红色三角航点标记：箭头指向航向角（0° 朝北/屏幕上方）
@@ -725,9 +757,17 @@ public class PointCloudMapView extends View {
         float wx = deviceMeters ? deviceWx : (deviceMarkX - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
         float wy = deviceMeters ? deviceWy : (deviceMarkY - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
         float sx = projX(wx, wy);
-        float sy = projY(wx, wy, 0f);
+        float sy = projY(wx, wy, deviceWorldZ());
+        // 高度引线：地面落点到机体的竖线，直观体现离地高度
+        float groundY = projY(wx, wy, 0f);
+        if (groundY - sy > 6f) {
+            devicePaint.setStyle(Paint.Style.STROKE);
+            devicePaint.setStrokeWidth(2f);
+            devicePaint.setColor(0x6615B77A);
+            canvas.drawLine(sx, sy, sx, groundY, devicePaint);
+        }
         canvas.save();
-        canvas.rotate(screenHeadingRotation(wx, wy, 0f, deviceHeading), sx, sy);
+        canvas.rotate(screenHeadingRotation(wx, wy, deviceWorldZ(), deviceHeading), sx, sy);
         devicePath.reset();
         devicePath.moveTo(sx, sy - 16f);
         devicePath.lineTo(sx - 9f, sy + 11f);
@@ -808,18 +848,18 @@ public class PointCloudMapView extends View {
         if (!showTf || !hasDevicePos()) return;
         float wx = deviceWorldX(), wy = deviceWorldY();
         float sx = projX(wx, wy);
-        float sy = projY(wx, wy, 0f);
+        float sy = projY(wx, wy, deviceWorldZ());
         float len = 48f;
         double h = Math.toRadians(deviceHeading);
         // deviceHeading 为 ENU 偏航角（0°=+X 东，逆时针）
         float fxw = (float) Math.cos(h), fyw = (float) Math.sin(h);
         float lxw = -fyw, lyw = fxw;
         float dx = projX(wx + fxw, wy + fyw) - sx;
-        float dy = projY(wx + fxw, wy + fyw, 0f) - sy;
+        float dy = projY(wx + fxw, wy + fyw, deviceWorldZ()) - sy;
         float n = (float) Math.hypot(dx, dy);
         if (n > 1e-4f) { dx /= n; dy /= n; }
         float ldx = projX(wx + lxw, wy + lyw) - sx;
-        float ldy = projY(wx + lxw, wy + lyw, 0f) - sy;
+        float ldy = projY(wx + lxw, wy + lyw, deviceWorldZ()) - sy;
         float ln = (float) Math.hypot(ldx, ldy);
         if (ln > 1e-4f) { ldx /= ln; ldy /= ln; }
         tfPaint.setColor(0xFFEF4444);
@@ -837,7 +877,7 @@ public class PointCloudMapView extends View {
         Path p = new Path();
         for (int i = 0; i < planN; i++) {
             float sx = projX(planX[i], planY[i]);
-            float sy = projY(planX[i], planY[i], 0f);
+            float sy = projY(planX[i], planY[i], pointZ(planZ, i));
             if (i == 0) p.moveTo(sx, sy);
             else p.lineTo(sx, sy);
         }
@@ -849,11 +889,18 @@ public class PointCloudMapView extends View {
         Path p = new Path();
         for (int i = 0; i < trailN; i++) {
             float sx = projX(trailX[i], trailY[i]);
-            float sy = projY(trailX[i], trailY[i], 0f);
+            float sy = projY(trailX[i], trailY[i], pointZ(trailZ, i));
             if (i == 0) p.moveTo(sx, sy);
             else p.lineTo(sx, sy);
         }
         canvas.drawPath(p, trailPaint);
+    }
+
+    /** 轨迹点高度：缺失或 NaN 时按地面 0 投影（不跟随无人机高度） */
+    private static float pointZ(float[] zs, int i) {
+        if (zs == null || i < 0 || i >= zs.length) return 0f;
+        float z = zs[i];
+        return Float.isNaN(z) ? 0f : z;
     }
 
     @Override
@@ -1015,6 +1062,36 @@ public class PointCloudMapView extends View {
     }
 
     @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        // 鼠标/触控板滚轮：按屏幕中心缩放（而不是上下旋转视角）
+        if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            float v = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (v == 0f) v = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
+            if (v != 0f) {
+                zoomAt(event.getX(), event.getY(), v > 0f ? 1.12f : 1f / 1.12f);
+                return true;
+            }
+        }
+        return super.onGenericMotionEvent(event);
+    }
+
+    /** 围绕指定屏幕点缩放，保持该点对应的世界位置不动 */
+    private void zoomAt(float fx0, float fy0, float factor) {
+        float old = scale;
+        float next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, old * factor));
+        if (next == old) return;
+        float k = next / old;
+        float fx = fx0 - getWidth() / 2f;
+        float fy = fy0 - getHeight() / 2f;
+        panX = fx - (fx - panX) * k;
+        panY = fy - (fy - panY) * k;
+        scale = next;
+        userViewAdjusted = true;
+        dirty = true;
+        invalidate();
+    }
+
+    @Override
     public boolean onTouchEvent(MotionEvent event) {
         scaleDetector.onTouchEvent(event);
         int action = event.getActionMasked();
@@ -1037,6 +1114,7 @@ public class PointCloudMapView extends View {
             if (action == MotionEvent.ACTION_MOVE && hasMulti) {
                 panX += cx - lastMultiX;
                 panY += cy - lastMultiY;
+                userViewAdjusted = true;
                 dirty = true;
                 invalidate();
             }

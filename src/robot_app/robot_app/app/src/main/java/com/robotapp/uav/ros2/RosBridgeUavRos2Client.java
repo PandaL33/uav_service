@@ -945,8 +945,14 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         telemetry.posX = hasPointPos ? posX : Float.NaN;
         telemetry.posY = hasPointPos ? posY : Float.NaN;
         telemetry.posSource = hasPcl ? 1 : (hasLio ? 2 : 3);
-        telemetry.altitude = !Float.isNaN(pclZ) ? pclZ
-                : (hasLio && !Float.isNaN(lioZ) ? lioZ : -localZ);
+        // 高度数据源优先级：/pcl_pose > /lio/odom > PX4 NED 转换高度（-localZ）
+        if (hasPcl && !Float.isNaN(pclZ)) {
+            telemetry.altitude = pclZ;
+        } else if (hasLio && !Float.isNaN(lioZ)) {
+            telemetry.altitude = lioZ;
+        } else {
+            telemetry.altitude = -localZ;
+        }
         telemetry.distance = (float) Math.hypot(posX, posY);
         telemetry.speed = (float) Math.hypot(vx, vy);
         telemetry.failsafe = failsafe;
@@ -1022,7 +1028,7 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
         }
     }
 
-    /** 规划器轨迹采样点（JSON：{id,n,p:[[x,y],...]}），世界坐标 ENU 米 */
+    /** 规划器轨迹采样点（JSON：{id,n,p:[[x,y,z],...]}，兼容旧的 [x,y]），世界坐标 ENU 米 */
     private void applyPlanPath(String json) {
         if (json == null || json.isEmpty()) return;
         try {
@@ -1032,16 +1038,25 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
             int n = arr.length();
             float[] xs = new float[n];
             float[] ys = new float[n];
+            float[] zs = new float[n];
+            boolean hasZ = true;
             for (int i = 0; i < n; i++) {
                 JSONArray pt = arr.optJSONArray(i);
                 if (pt == null || pt.length() < 2) return;
                 xs[i] = (float) pt.optDouble(0);
                 ys[i] = (float) pt.optDouble(1);
+                if (pt.length() >= 3 && !pt.isNull(2) && !Double.isNaN(pt.optDouble(2))) {
+                    zs[i] = (float) pt.optDouble(2);
+                } else {
+                    zs[i] = Float.NaN;
+                    hasZ = false;
+                }
             }
+            final float[] fzs = hasZ ? zs : null;
             final int id = o.optInt("id", 0);
             main.post(() -> {
                 Listener current = listener;
-                if (current != null) current.onPlanPath(xs, ys, id);
+                if (current != null) current.onPlanPath(xs, ys, fzs, id);
             });
         } catch (Exception e) {
             Log.w(TAG, "plan_path JSON 解析失败: " + json, e);

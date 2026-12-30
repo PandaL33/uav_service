@@ -98,21 +98,23 @@ public class PointCloudView extends View {
     private boolean zClip;
     private float clipLo, clipHi;
     /** 设备位姿/TF/视角：0=全图俯视 1=跟随设备 2=机头朝上 */
-    private boolean showTf = true;
+    private boolean showTf = false;
     private int viewMode = 0;
     private boolean deviceValid;
     private float deviceX, deviceY, deviceHeading;
+    /** 设备高度与轨迹叠加层高度（点云帧 z 米），避免箭头/航线贴在点云地面 */
+    private float deviceZ;
     private String deviceLabel = "Uav";
     private final Paint tfPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tfText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint devPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     /** 实际飞行轨迹（黄色线，世界坐标 ENU 米） */
-    private float[] trailX, trailY;
+    private float[] trailX, trailY, trailZ;
     private int trailN;
     private final Paint trailPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final android.graphics.Path trailPath = new android.graphics.Path();
     /** 规划器输出轨迹采样点（青色虚线，世界坐标 ENU 米） */
-    private float[] planX, planY;
+    private float[] planX, planY, planZ;
     private int planN;
     private final Paint planPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -297,11 +299,17 @@ public class PointCloudView extends View {
 
     /** 设备位姿（SLAM ENU 米坐标与航向罗盘角度，0°=北），用于 TF 与跟随视角 */
     public void setDevicePositionMeters(float x, float y, float headingDeg, String label) {
+        setDevicePositionMeters(x, y, Float.NaN, headingDeg, label);
+    }
+
+    /** 含高度（点云帧 z 米）的设备位姿，箭头按实际高度投影 */
+    public void setDevicePositionMeters(float x, float y, float z, float headingDeg, String label) {
         if (Float.isNaN(x) || Float.isNaN(y)) {
             deviceValid = false;
         } else {
             deviceX = x;
             deviceY = y;
+            deviceZ = Float.isNaN(z) ? 0f : z;
             deviceHeading = headingDeg;
             deviceValid = true;
             deviceLabel = label != null ? label : "Uav";
@@ -580,10 +588,16 @@ public class PointCloudView extends View {
         return new float[]{x0, y0};
     }
 
-    /** 规划器输出轨迹采样点（世界坐标 ENU 米），与点云/航点共用同一投影；传 null 清除。 */
+    /** 规划器输出轨迹采样点（世界坐标 ENU 米，按点高度投影），与点云/航点共用同一投影；传 null 清除。 */
     public void setPlanPath(float[] xs, float[] ys) {
+        setPlanPath(xs, ys, null);
+    }
+
+    /** 规划器输出轨迹采样点（含每点高度 z 米，世界坐标 ENU） */
+    public void setPlanPath(float[] xs, float[] ys, float[] zs) {
         planX = xs;
         planY = ys;
+        planZ = zs;
         planN = xs != null && ys != null ? Math.min(xs.length, ys.length) : 0;
         invalidate();
     }
@@ -594,7 +608,7 @@ public class PointCloudView extends View {
         android.graphics.Path p = new android.graphics.Path();
         boolean started = false;
         for (int i = 0; i < planN; i++) {
-            if (!worldToScreen(planX[i], planY[i], 0f, scratch)) {
+            if (!worldToScreen(planX[i], planY[i], pointZ(planZ, i), scratch)) {
                 started = false;
                 continue;
             }
@@ -608,10 +622,16 @@ public class PointCloudView extends View {
         canvas.drawPath(p, planPaint);
     }
 
-    /** 实际飞行轨迹（黄色线，世界坐标 ENU 米），与点云/航点共用同一投影。 */
+    /** 实际飞行轨迹（世界坐标 ENU 米，按点高度投影），与点云/航点共用同一投影。 */
     public void setFlightTrail(float[] xs, float[] ys) {
+        setFlightTrail(xs, ys, null);
+    }
+
+    /** 实际飞行轨迹（含每点高度 z 米，世界坐标 ENU） */
+    public void setFlightTrail(float[] xs, float[] ys, float[] zs) {
         trailX = xs;
         trailY = ys;
+        trailZ = zs;
         trailN = xs != null && ys != null ? Math.min(xs.length, ys.length) : 0;
         invalidate();
     }
@@ -623,7 +643,7 @@ public class PointCloudView extends View {
         trailPath.reset();
         boolean hasSegment = false;
         for (int i = 0; i < trailN; i++) {
-            if (!worldToScreen(trailX[i], trailY[i], 0f, scratch)) {
+            if (!worldToScreen(trailX[i], trailY[i], pointZ(trailZ, i), scratch)) {
                 prevX = prevY = Float.NaN;
                 continue;
             }
@@ -638,15 +658,23 @@ public class PointCloudView extends View {
         if (hasSegment) canvas.drawPath(trailPath, trailPaint);
     }
 
+    /** 轨迹点高度：缺失或 NaN 时按地面 0 投影（不跟随无人机高度） */
+    private static float pointZ(float[] zs, int i) {
+        if (zs == null || i < 0 || i >= zs.length) return 0f;
+        float z = zs[i];
+        return Float.isNaN(z) ? 0f : z;
+    }
+
     /** 绘制已标记航点：地面落点处红色三角（指向航向）+ 粗绿航线连接，与点云共用同一投影。 */
     private void drawWaypoints(Canvas canvas) {
         if (wpCount <= 0 || cloudXyz == null || cloudN <= 0) return;
         float[] scratch = new float[2];
         float d = dp(1f);
-        // 粗绿航线：按顺序把航点地面投影连起来
+        // 粗绿航线：按各航点实际高度投影后依次连接
         float prevX = Float.NaN, prevY = Float.NaN;
         for (int i = 0; i < wpCount; i++) {
-            if (!worldToScreen(wpWx[i], wpWy[i], 0f, scratch)) {
+            float wz = wpWz != null && i < wpWz.length ? wpWz[i] : 0f;
+            if (!worldToScreen(wpWx[i], wpWy[i], wz, scratch)) {
                 prevX = prevY = Float.NaN;
                 continue;
             }
@@ -660,14 +688,15 @@ public class PointCloudView extends View {
         for (int i = 0; i < wpCount; i++) {
             float wx = wpWx[i];
             float wy = wpWy[i];
+            float wz = wpWz != null && i < wpWz.length ? wpWz[i] : 0f;
             float[] ground = new float[2];
-            if (!worldToScreen(wx, wy, 0f, ground)) continue;
+            if (!worldToScreen(wx, wy, wz, ground)) continue;
             float sx = ground[0], sy = ground[1];
             // 航向角（ENU，0°=+X）投影到屏幕，使三角尖端指向航向
             float yaw = wpYaw != null && i < wpYaw.length ? wpYaw[i] : 0f;
             float angle = 90f + yaw;
             float rad = (float) Math.toRadians(yaw);
-            if (worldToScreen(wx + (float) Math.cos(rad), wy + (float) Math.sin(rad), 0f, scratch)) {
+            if (worldToScreen(wx + (float) Math.cos(rad), wy + (float) Math.sin(rad), wz, scratch)) {
                 angle = (float) Math.toDegrees(Math.atan2(scratch[1] - sy, scratch[0] - sx)) + 90f;
             }
             canvas.save();
@@ -778,9 +807,18 @@ public class PointCloudView extends View {
     private void drawTfAndDevice(Canvas canvas) {
         if (!deviceValid) return;
         float[] pos = new float[2];
-        if (!worldToScreen(deviceX, deviceY, 0f, pos)) return;
+        if (!worldToScreen(deviceX, deviceY, deviceZ, pos)) return;
         float sx = pos[0], sy = pos[1];
         float d = dp(1f);
+        // 高度引线：地面落点到机体
+        float[] gp = new float[2];
+        if (worldToScreen(deviceX, deviceY, 0f, gp) && gp[1] - sy > dp(8f)) {
+            devPaint.setStyle(Paint.Style.STROKE);
+            devPaint.setStrokeWidth(dp(1.5f));
+            devPaint.setColor(0x6615B77A);
+            canvas.drawLine(sx, sy, sx, gp[1], devPaint);
+            devPaint.setStyle(Paint.Style.FILL);
+        }
         // 朝向：世界 heading 投影到屏幕
         float rad = (float) Math.toRadians(deviceHeading);
         float fxw = (float) Math.cos(rad), fyw = (float) Math.sin(rad);
@@ -815,7 +853,7 @@ public class PointCloudView extends View {
         // 设备三角标记（指向机头）
         float[] tip = new float[2];
         float angle = (float) Math.toDegrees(Math.atan2(fyw, fxw)) + 90f;
-        if (worldToScreen(deviceX + fxw, deviceY + fyw, 0f, tip)) {
+        if (worldToScreen(deviceX + fxw, deviceY + fyw, deviceZ, tip)) {
             angle = (float) Math.toDegrees(Math.atan2(tip[1] - sy, tip[0] - sx)) + 90f;
         }
         canvas.save();
@@ -847,6 +885,21 @@ public class PointCloudView extends View {
     private static float multiMidY(MotionEvent e) {
         if (e.getPointerCount() < 2) return e.getY();
         return (e.getY(0) + e.getY(1)) * 0.5f;
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        // 鼠标/触控板滚轮：缩放视图（而不是上下旋转视角）
+        if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            float v = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (v == 0f) v = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
+            if (v != 0f) {
+                zoom = clamp(zoom * (v > 0f ? 1.12f : 1f / 1.12f), MIN_ZOOM, MAX_ZOOM);
+                invalidate();
+                return true;
+            }
+        }
+        return super.onGenericMotionEvent(event);
     }
 
     @Override
