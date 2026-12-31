@@ -679,6 +679,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         execMap = findViewById(R.id.exec_map);
         // 作业地图显示 (0,0,0) 停机坪标注（白色圆点 + 文字）
         execMap.setPadMarker(true);
+        // 任务视图信息文字移到左下角，与右下角高度裁剪面板同处底部
+        execMap.setHudBottom(true);
         execLiveContainer = findViewById(R.id.exec_live_container);
         execCloudContainer = findViewById(R.id.exec_cloud_container);
         execLogContainer = findViewById(R.id.exec_log_container);

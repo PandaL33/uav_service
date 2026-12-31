@@ -24,8 +24,14 @@ import java.util.Locale;
  */
 public class PointCloudMapView extends View {
 
-    /**
-     * 取点回调：nx/ny 为相对视图的归一化坐标（0~1，原点左上）；
+    /** 是否将 HUD 信息文字绘制在左下角（任务视图作业地图使用） */
+    public void setHudBottom(boolean bottom) {
+        if (hudBottom == bottom) return;
+        hudBottom = bottom;
+        invalidate();
+    }
+
+    /** 取点回调：nx/ny 为相对视图的归一化坐标（0~1，原点左上）；
      * yawDeg 为按下拖拽方向确定的 ENU 偏航角（度，0°=+X 东），单击未拖拽时为 Float.NaN。
      */
     public interface OnPointPickListener {
@@ -61,6 +67,7 @@ public class PointCloudMapView extends View {
 
     // 取点与临时航点标记
     private boolean pickMode;
+    private boolean hudBottom;
     private OnPointPickListener pickListener;
     /** 取点手势：按下确定航点位置，拖拽方向确定偏航角 */
     private float pickDownX, pickDownY;
@@ -1106,20 +1113,23 @@ public class PointCloudMapView extends View {
     private void drawHud(Canvas canvas) {
         if (compact) return;
         info.setTextAlign(Paint.Align.LEFT);
+        // 任务视图（作业地图）将 HUD 信息移到左下角，避免遮挡顶部控制栏
+        float line1Y = hudBottom ? getHeight() - 90f : 96f;
+        float line2Y = hudBottom ? getHeight() - 42f : 144f;
         if (zClip) {
             canvas.drawText(String.format(Locale.US,
                             "点云地图 · 高度裁剪 %.1fm ~ %.1fm（全云 %.1fm ~ %.1fm）· 范围 %.0fm x %.0fm",
                             zClipLo, zClipHi, zMin, zMax, worldW, worldH),
-                    42f, 96f, info);
+                    42f, line1Y, info);
         } else {
             canvas.drawText(String.format(Locale.US,
                             "点云地图 · 高度 %.1fm ~ %.1fm · 范围 %.0fm x %.0fm",
                             zMin, zMax, worldW, worldH),
-                    42f, 96f, info);
+                    42f, line1Y, info);
         }
         String viewName = viewMode == 0 ? "全图" : (viewMode == 1 ? "跟随设备" : "机头朝上");
         canvas.drawText((pickMode ? "按下拖拽定偏航 · " : "")
-                + "单指旋转 · 双指缩放/平移 · 双击复位 · 视角:" + viewName, 42f, 144f, info);
+                + "单指旋转 · 双指缩放/平移 · 双击复位 · 视角:" + viewName, 42f, line2Y, info);
     }
 
     @Override
