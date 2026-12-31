@@ -75,6 +75,7 @@ import socket
 import subprocess
 import sys
 
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
@@ -319,16 +320,31 @@ def launch_setup(context, *args, **kwargs):
                 msg=f'[app] 端口 {rosbridge_port} 已被占用（如 web_service 已起 rosbridge），'
                     '跳过 rosbridge_websocket'))
         else:
-            app_actions.append(Node(
-                package='rosbridge_server',
-                executable='rosbridge_websocket',
-                name='rosbridge_websocket',
+            # 内嵌 robot_app 的 /robot_app/command 在 task_dispatcher 初始化末尾才创建，
+            # 而 rosbridge 立即可连：App 一连上就下发的初始化指令会全部报
+            # “Service /robot_app/command does not exist”且不会自动重试。
+            # 因此先等该服务出现在图中再起 rosbridge（App 的 WebSocket 会自动退避重连），
+            # 最多等 60s，避免 robot_app 启动失败时 rosbridge 永远起不来。
+            rosbridge_exec = os.path.join(
+                get_package_prefix('rosbridge_server'), 'lib', 'rosbridge_server',
+                'rosbridge_websocket')
+            wait_and_start = (
+                'for i in $(seq 1 120); do '
+                'ros2 service list --no-daemon 2>/dev/null '
+                '| grep -qx "/robot_app/command" && break; '
+                'sleep 0.5; done; '
+                'echo "[app] /robot_app/command 就绪检查结束，启动 rosbridge_websocket"; '
+                'exec "$@"'
+            )
+            app_actions.append(ExecuteProcess(
+                cmd=['bash', '-c', wait_and_start, 'bash', rosbridge_exec,
+                     '--ros-args', '-r', '__node:=rosbridge_websocket',
+                     '-p', f'port:={rosbridge_port}',
+                     '-p', f'address:={rosbridge_addr}',
+                     '-p', f'use_sim_time:={str(sim_time_bool).lower()}'],
                 output='screen',
-                parameters=[{
-                    'use_sim_time': sim_time_bool,
-                    'port': rosbridge_port,
-                    'address': rosbridge_addr,
-                }],
+                name='rosbridge_websocket',
+                shell=False,
             ))
         app_actions.append(Node(
             package='rosapi',
