@@ -161,6 +161,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private boolean navTmpMode;
     private boolean hasTempPoint;
     private float navHeight = 3f;
+    private float navYaw = 0f;
     private long lastBackAt;
 
     private String taskFilter;
@@ -278,8 +279,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView tvSpeed;
     private TextView tvHeading;
     private TextView tvCoord;
-    /** 遥测面板底部：建图服务/导航服务状态 */
-    private TextView tvTeleSvc;
+    /** 遥测面板头部：导航服务（ego_planner）状态与启停切换按钮 */
+    private TextView tvTeleNavState;
+    private TextView btnTeleNavToggle;
+    private boolean teleNavBusy;
+    /** 仿真环境标记（服务端上报 sim=1）：导航常驻运行，不提供启停 */
+    private boolean simMode;
     private TextView btnTakeoff;
     private TextView tvNavWp;
     /** 已标注航点弹窗（可滑动列表 + 行内删除按钮）见 showWaypointDropdown */
@@ -287,6 +292,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private EditText etNavHeight;
     private EditText etNavX;
     private EditText etNavY;
+    private EditText etNavYaw;
     private View btnSvcCollect;
     private View btnSvcVideo;
     private View btnSvcLocate;
@@ -615,12 +621,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         tvSpeed = findViewById(R.id.tv_speed);
         tvHeading = findViewById(R.id.tv_heading);
         tvCoord = findViewById(R.id.tv_coord);
-        tvTeleSvc = findViewById(R.id.tv_tele_svc);
+        tvTeleNavState = findViewById(R.id.tv_tele_nav_state);
+        btnTeleNavToggle = findViewById(R.id.btn_tele_nav_toggle);
+        btnTeleNavToggle.setOnClickListener(v -> toggleTeleNavService());
         btnTakeoff = findViewById(R.id.btn_takeoff);
         tvNavWp = findViewById(R.id.tv_nav_wp);
         etNavHeight = findViewById(R.id.et_nav_height);
         etNavX = findViewById(R.id.et_nav_x);
         etNavY = findViewById(R.id.et_nav_y);
+        etNavYaw = findViewById(R.id.et_nav_yaw);
 
         btnSvcCollect = findViewById(R.id.btn_svc_collect);
         btnSvcVideo = findViewById(R.id.btn_svc_video);
@@ -667,6 +676,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         execMap = findViewById(R.id.exec_map);
         // 作业地图显示 (0,0,0) 停机坪标注（白色圆点 + 文字）
         execMap.setPadMarker(true);
+        // 任务视图信息文字移到左下角，与右下角高度裁剪面板同处底部
+        execMap.setHudBottom(true);
         execLiveContainer = findViewById(R.id.exec_live_container);
         execCloudContainer = findViewById(R.id.exec_cloud_container);
         execLogContainer = findViewById(R.id.exec_log_container);
@@ -810,7 +821,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (zclipMap != null) {
             LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            zlp.topMargin = 6;
+            zlp.topMargin = dp(6);
             if (zclipMap.getParent() instanceof ViewGroup) {
                 ((ViewGroup) zclipMap.getParent()).removeView(zclipMap);
             }
@@ -1578,11 +1589,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 return;
             }
             float h = currentNavHeight();
-            sendGoto(flyMap.waypointX(wpIndex), flyMap.waypointY(wpIndex), h);
+            sendGoto(flyMap.waypointX(wpIndex), flyMap.waypointY(wpIndex), h, currentNavYaw());
         });
 
         setupRepeatButton(findViewById(R.id.btn_nav_dec), () -> changeHeight(-0.5f));
         setupRepeatButton(findViewById(R.id.btn_nav_inc), () -> changeHeight(0.5f));
+        setupRepeatButton(findViewById(R.id.btn_nav_yaw_dec), () -> changeYaw(-5f));
+        setupRepeatButton(findViewById(R.id.btn_nav_yaw_inc), () -> changeYaw(5f));
         // X/Y 步进 0.1m，实时刷新地图临时点渲染（支持长按连发）
         setupRepeatButton(findViewById(R.id.btn_nav_x_dec), () -> {
             etNavX.setText(fmtM(parseInput(etNavX, mapToMeters(tempX)) - 0.1f));
@@ -1606,8 +1619,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 return;
             }
             setTempPointFromInputs();
-            sendGoto(tempX, tempY, currentNavHeight());
+            sendGoto(tempX, tempY, currentNavHeight(), currentNavYaw());
         });
+        // 飞机定位：以当前 X/Y/Z/偏航数值向 lidar_localization 发送初始位姿（/initialpose），
+        // 用于非原点起飞时的临时地图匹配
+        findViewById(R.id.btn_aircraft_locate).setOnClickListener(v -> sendAircraftInitialPose());
         // 临时点 -> 航点：加入已标注航点列表并同步机载（按点云 MD5 存储）
         findViewById(R.id.btn_add_wp).setOnClickListener(v -> {
             if (!hasTempPoint) {
@@ -1616,18 +1632,19 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             }
             setTempPointFromInputs();
             float h = currentNavHeight();
+            float yaw = currentNavYaw();
             float mx = mapToMeters(tempX);
             float my = mapToMeters(tempY);
-            String name = flyMap.addWaypoint(tempX, tempY);
+            String name = flyMap.addWaypoint(tempX, tempY, h, yaw);
             syncWaypointsToCloud();
             toast("航点 " + name + " 已加入列表，正在同步机载...");
-            ros2.callRobotCommand(String.format(Locale.US, "WAYPT:ADD:%.2f:%.2f:%.1f", mx, my, h),
+            ros2.callRobotCommand(String.format(Locale.US, "WAYPT:ADD:%.2f:%.2f:%.1f:%.1f", mx, my, h, yaw),
                     (ok, msg) -> toast(msg != null && !msg.isEmpty() ? msg : (ok ? "机载已保存" : "同步失败")));
         });
 
-        // 航图取点后关闭取点模式；点云图保持取点模式，可连续点击变更位置
-        flyMap.setOnPointPickListener((x, y) -> onMapPointPicked(x, y, false));
-        cloudMap.setOnPointPickListener((x, y) -> onMapPointPicked(x, y, true));
+        // 航图取点后关闭取点模式；点云图保持取点模式，可连续点击/拖拽变更位置与偏航
+        flyMap.setOnPointPickListener((x, y, yaw) -> onMapPointPicked(x, y, yaw, false));
+        cloudMap.setOnPointPickListener((x, y, yaw) -> onMapPointPicked(x, y, yaw, true));
 
         btnSvcCollect.setOnClickListener(v -> toggleService(RobotConfig.UNIT_COLLECT));
         btnSvcVideo.setOnClickListener(v -> toggleService(RobotConfig.UNIT_VIDEO));
@@ -1643,27 +1660,37 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     }
     private float tempX;
     private float tempY;
+    private float tempYaw;
 
-    /** 航图/点云图取点回调：记录坐标、填入 X/Y 输入框并渲染标记 */
-    private void onMapPointPicked(float x, float y, boolean keepPick) {
+    /** 航图/点云图取点回调：记录坐标与偏航（拖拽方向，NaN 表示单击保持原偏航），填入输入框并渲染标记 */
+    private void onMapPointPicked(float x, float y, float yawDeg, boolean keepPick) {
         hasTempPoint = true;
         tempX = x;
         tempY = y;
         etNavX.setText(fmtM(mapToMeters(x)));
         etNavY.setText(fmtM(mapToMeters(y)));
+        if (!Float.isNaN(yawDeg)) {
+            navYaw = normalizeYaw(yawDeg);
+            if (etNavYaw != null) etNavYaw.setText(String.format(Locale.US, "%.0f", navYaw));
+        }
         updateTempPointRender();
         if (!keepPick) {
             flyMap.setPickMode(false);
             cloudMap.setPickMode(false);
         }
-        toast("已标注临时航点，可微调 X/Y/Z");
+        if (Float.isNaN(yawDeg)) {
+            toast("已标注临时航点，可微调 X/Y/Z/偏航");
+        } else {
+            toast(String.format(Locale.US, "已标注临时航点，偏航 %.0f°，可微调 X/Y/Z/偏航", navYaw));
+        }
     }
 
-    /** 同步两幅地图的临时点渲染（标记均为绿色） */
+    /** 同步两幅地图的临时点渲染（标记均为绿色箭头，按偏航角指向） */
     private void updateTempPointRender() {
         float h = currentNavHeight();
-        flyMap.setTempPoint(tempX, tempY, h);
-        cloudMap.setTempPoint(tempX, tempY, h);
+        float yaw = currentNavYaw();
+        flyMap.setTempPoint(tempX, tempY, h, yaw);
+        cloudMap.setTempPoint(tempX, tempY, h, yaw);
     }
 
     /** 同步已标注航点到地图页，并镜像到实时点云页（保持与地图页一致的航线叠加） */
@@ -1671,17 +1698,21 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         int n = flyMap.getWaypointCount();
         float[] xs = new float[n];
         float[] ys = new float[n];
+        float[] zs = new float[n];
+        float[] heads = new float[n];
         String[] labels = new String[n];
         for (int i = 0; i < n; i++) {
             xs[i] = flyMap.waypointX(i);
             ys[i] = flyMap.waypointY(i);
+            zs[i] = flyMap.waypointZ(i);
+            heads[i] = flyMap.waypointYaw(i);
             labels[i] = flyMap.waypointLabel(i);
         }
         mapRouteNX = xs;
         mapRouteNY = ys;
         mapRouteLabels = labels;
-        mapRouteHeads = null;
-        mapRouteZs = null;
+        mapRouteHeads = heads;
+        mapRouteZs = zs;
         applyMapRouteToViews();
     }
 
@@ -1840,6 +1871,56 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (hasTempPoint) updateTempPointRender();
     }
 
+    /** 规范化偏航角到 (-180, 180] 度 */
+    private static float normalizeYaw(float deg) {
+        float y = deg % 360f;
+        if (y > 180f) y -= 360f;
+        if (y <= -180f) y += 360f;
+        return y;
+    }
+
+    /** 读取偏航输入框（度），超界回填 */
+    private float currentNavYaw() {
+        if (etNavYaw != null) {
+            try {
+                float y = Float.parseFloat(etNavYaw.getText().toString().trim());
+                float n = normalizeYaw(y);
+                if (n != y) etNavYaw.setText(String.format(Locale.US, "%.0f", n));
+                navYaw = n;
+            } catch (NumberFormatException ignored) {
+                etNavYaw.setText(String.format(Locale.US, "%.0f", navYaw));
+            }
+        }
+        return navYaw;
+    }
+
+    private void changeYaw(float delta) {
+        navYaw = normalizeYaw(navYaw + delta);
+        etNavYaw.setText(String.format(Locale.US, "%.0f", navYaw));
+        if (hasTempPoint) updateTempPointRender();
+    }
+
+    /** 飞机定位：以当前 X/Y/Z/偏航数值向 lidar_localization 发布初始位姿（/initialpose） */
+    private void sendAircraftInitialPose() {
+        if (ros2 == null || !ros2.isOnline()) {
+            toast("链路未连接，无法发送定位");
+            return;
+        }
+        setTempPointFromInputs();
+        float x = mapToMeters(tempX);
+        float y = mapToMeters(tempY);
+        float z = currentNavHeight();
+        float yaw = currentNavYaw();
+        String cmd = String.format(Locale.US, "POSE:INIT:%.2f,%.2f,%.1f,%.1f", x, y, z, yaw);
+        ros2.callRobotCommand(cmd, (ok, msg) -> runOnUiThread(() -> {
+            if (ok) {
+                toast(String.format(Locale.US, "已发送初始定位：X %.1fm, Y %.1fm, 偏航 %.0f°", x, y, yaw));
+            } else {
+                toast("初始定位发送失败：" + msg);
+            }
+        }));
+    }
+
     /** 自动高度：取实时遥测高度（pcl_pose > lio odom > PX4 NED），供现场建任务使用 */
     private float autoAltitude() {
         Telemetry t = latestTelemetry;
@@ -1910,15 +1991,18 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         });
     }
 
-    private void sendGoto(float nx, float ny, float height) {
+    private void sendGoto(float nx, float ny, float height, float yawDeg) {
         float x = mapToMeters(nx);
         float y = mapToMeters(ny);
-        // 指点飞行走 robot_app_service 统一链路：NAV:GOTO → 启动 ego_planner →
-        // /goal_pose_3d 持续推送目标点 → 到达后停规划交回控制权（不再直发 /uav_command）
-        String cmd = String.format(Locale.US, "NAV:GOTO:%.1f,%.1f,%.1f", x, y, height);
+        // 指点飞行走 robot_app_service 统一链路：NAV:GOTO → 复用已启动的 ego_planner →
+        // /goal_pose_3d 持续推送目标点 → 到达后停规划交回控制权（导航服务保持运行）
+        // 第 4 参数 d 为偏航角（弧度）
+        String cmd = String.format(Locale.US, "NAV:GOTO:%.2f,%.2f,%.2f,%.4f",
+                x, y, height, Math.toRadians(yawDeg));
         ros2.callRobotCommand(cmd, (ok, msg) -> runOnUiThread(() -> {
             if (ok) {
-                toast(String.format(Locale.US, "已发送指点飞行：%.0fm, %.0fm, %.1fm", x, y, height));
+                toast(String.format(Locale.US, "已发送指点飞行：%.0fm, %.0fm, %.1fm, %.0f°",
+                        x, y, height, yawDeg));
             } else {
                 toast("指点飞行未受理：" + msg);
             }
@@ -1981,17 +2065,84 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         refreshTeleServiceStatus();
     }
 
-    /** 遥测面板底部展示建图服务（build_map_drone）与导航服务（ego_planner）状态（含启动中/停止中） */
+    /** 刷新遥测头部导航/建图服务状态（底部状态行已移除，状态统一在右上角显示） */
     private void refreshTeleServiceStatus() {
-        if (tvTeleSvc == null) return;
-        int build = serviceCodes.containsKey(RobotConfig.UNIT_COLLECT)
+        int ego = simMode ? 1 : (serviceCodes.containsKey("ego_planner")
+                ? serviceCodes.get("ego_planner")
+                : (Boolean.TRUE.equals(serviceRunning.get("ego_planner")) ? 1 : 0));
+        refreshTeleNavToggle(ego);
+    }
+
+    /** 建图服务（build_map_drone）状态码 */
+    private int teleBuildCode() {
+        return serviceCodes.containsKey(RobotConfig.UNIT_COLLECT)
                 ? serviceCodes.get(RobotConfig.UNIT_COLLECT)
                 : (Boolean.TRUE.equals(serviceRunning.get(RobotConfig.UNIT_COLLECT)) ? 1 : 0);
+    }
+
+    /** 遥测头部导航服务启停按钮状态：全局仅允许在 disarm（未解锁）状态下操作 */
+    private void refreshTeleNavToggle(int egoCode) {
+        if (tvTeleNavState == null || btnTeleNavToggle == null) return;
+        boolean building = isServiceActive(teleBuildCode());
+        if (simMode) {
+            tvTeleNavState.setText(building ? "建图运行中" : "导航运行中");
+            tvTeleNavState.setTextColor(0xFF53E08A);
+            btnTeleNavToggle.setText("仿真常驻");
+            btnTeleNavToggle.setBackgroundResource(R.drawable.bg_btn_primary);
+            btnTeleNavToggle.setEnabled(false);
+            btnTeleNavToggle.setAlpha(0.45f);
+            return;
+        }
+        boolean busy = teleNavBusy || egoCode == 2 || egoCode == 3;
+        boolean running = isServiceActive(egoCode);
+        boolean disarmed = isDisarmed();
+        boolean enabled = !busy && disarmed;
+        tvTeleNavState.setText(building ? "建图运行中"
+                : (running ? "导航运行中" : "导航已停止"));
+        tvTeleNavState.setTextColor((building || running) ? 0xFF53E08A : 0xFF98A2B3);
+        btnTeleNavToggle.setText(busy ? serviceStateText(egoCode) : (running ? "停止导航" : "启动导航"));
+        btnTeleNavToggle.setBackgroundResource(running ? R.drawable.bg_btn_primary : R.drawable.bg_btn_dark);
+        btnTeleNavToggle.setEnabled(enabled);
+        btnTeleNavToggle.setAlpha(enabled ? 1f : 0.45f);
+    }
+
+    /** 是否处于未解锁（disarm）状态；遥测未到达时按不可操作处理 */
+    private boolean isDisarmed() {
+        return latestTelemetry != null && !latestTelemetry.armed;
+    }
+
+    /** 遥测头部导航服务启停切换 */
+    private void toggleTeleNavService() {
+        if (simMode) {
+            toast("仿真环境导航常驻运行，不可启停");
+            return;
+        }
+        if (teleNavBusy) return;
+        if (!isDisarmed()) {
+            toast("仅允许在未解锁(disarm)状态下启停导航");
+            return;
+        }
+        if (ros2 == null || !ros2.isOnline()) {
+            toast("链路未连接，无法控制导航服务");
+            return;
+        }
         int ego = serviceCodes.containsKey("ego_planner")
                 ? serviceCodes.get("ego_planner")
                 : (Boolean.TRUE.equals(serviceRunning.get("ego_planner")) ? 1 : 0);
-        tvTeleSvc.setText("建图服务: " + serviceStateText(build)
-                + " · 导航服务: " + serviceStateText(ego));
+        final boolean target = !isServiceActive(ego);
+        teleNavBusy = true;
+        refreshTeleNavToggle(target ? 2 : 3);
+        ros2.callRobotCommand("SERVICE:ego_planner:" + (target ? "start" : "stop"), (ok, msg) ->
+                runOnUiThread(() -> {
+                    teleNavBusy = false;
+                    if (!ok) {
+                        toast((target ? "启动" : "停止") + "导航失败：" + msg);
+                    } else {
+                        if (!target) clearEgoRouteOnViews();
+                        toast(target ? "正在启动导航服务…" : "正在停止导航服务…");
+                    }
+                    refreshTeleServiceStatus();
+                }));
     }
 
     private void applyService(View button, TextView state, int code) {
@@ -2475,9 +2626,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         map.setShowTf(false);
         map.setPickMode(true);
         map.setPadMarker(true);
-        map.setOnPointPickListener((x, y) -> {
+        map.setOnPointPickListener((x, y, yaw) -> {
             quickPicked.add(new TaskItem.Point(String.format(Locale.US, "P-%02d",
-                    quickPicked.size() + 1), false, x, y, autoAltitude(), 0f));
+                    quickPicked.size() + 1), false, x, y, autoAltitude(),
+                    Float.isNaN(yaw) ? 0f : normalizeDeg(yaw)));
             quickSelected = quickPicked.size() - 1; // 新增航点自动选中，便于 X/Y/Z 微调
             syncPickedToMap();
             refreshQuickSelection();
@@ -2641,6 +2793,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     /** 刷新现场建任务页 ego_planner 服务状态 */
     private void refreshQuickEgoStatus() {
         if (quickEgoBtn == null && quickEgoStatus == null) return;
+        if (simMode) {
+            applyQuickEgoUi(1, "运行中（仿真常驻）");
+            return;
+        }
         if (ros2 == null || !ros2.isOnline()) {
             applyQuickEgoUi(0, "未连接");
             return;
@@ -2664,6 +2820,17 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     /** 刷新现场建任务页 ego_planner UI（state 0停止 1运行 2启动中 3停止中） */
     private void applyQuickEgoUi(int state, String statusText) {
+        if (simMode) {
+            quickEgoRunning = true;
+            if (quickEgoProgress != null) quickEgoProgress.setVisibility(View.GONE);
+            if (quickEgoStatus != null) quickEgoStatus.setText("ego_planner: 运行中（仿真常驻）");
+            if (quickEgoBtn != null) {
+                quickEgoBtn.setText("常驻");
+                quickEgoBtn.setEnabled(false);
+                quickEgoBtn.setAlpha(0.45f);
+            }
+            return;
+        }
         quickEgoRunning = isServiceActive(state);
         if (quickEgoProgress != null) {
             quickEgoProgress.setVisibility(state == 2 || state == 3 ? View.VISIBLE : View.GONE);
@@ -2674,14 +2841,23 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         if (quickEgoBtn != null) {
             quickEgoBtn.setText(quickEgoRunning ? "停止" : "启动");
-            quickEgoBtn.setEnabled(!quickEgoBusy);
-            quickEgoBtn.setAlpha(quickEgoBusy ? 0.45f : 1f);
+            boolean canOp = !quickEgoBusy && isDisarmed();
+            quickEgoBtn.setEnabled(canOp);
+            quickEgoBtn.setAlpha(canOp ? 1f : 0.45f);
         }
     }
 
     /** 现场建任务页右上角开关：启动/停止 ego_planner，接收 /pcl_pose 后即可实时位置打点 */
     private void toggleQuickEgoPlanner() {
+        if (simMode) {
+            toast("仿真环境导航常驻运行，不可启停");
+            return;
+        }
         if (quickEgoBusy) return;
+        if (!isDisarmed()) {
+            toast("仅允许在未解锁(disarm)状态下启停导航");
+            return;
+        }
         if (ros2 == null || !ros2.isOnline()) {
             toast("链路未连接，无法控制 ego_planner");
             return;
@@ -2835,7 +3011,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (quickRefresh != null) quickRefresh.run();
         if (quickTaskMap != null && quickSelected >= 0 && quickSelected < quickPicked.size()) {
             TaskItem.Point p = quickPicked.get(quickSelected);
-            quickTaskMap.setTempPoint(p.x, p.y, p.height);
+            quickTaskMap.setTempPoint(p.x, p.y, p.height, p.w);
         } else if (quickTaskMap != null) {
             quickTaskMap.clearTempPoint();
         }
@@ -3280,7 +3456,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 int presetCnt = 0;
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject o = arr.getJSONObject(i);
-                    pts[i] = new float[]{(float) o.optDouble("x", 0), (float) o.optDouble("y", 0)};
+                    pts[i] = new float[]{(float) o.optDouble("x", 0),
+                            (float) o.optDouble("y", 0), (float) o.optDouble("z", 0),
+                            (float) o.optDouble("yaw", o.optDouble("w", 0))};
                     names[i] = o.optString("name", "P-" + (i + 1));
                     if (o.optBoolean("preset", false)) presetCnt++;
                 }
@@ -3374,6 +3552,15 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             row.setOnClickListener(v2 -> {
                 wpIndex = idx;
                 tvNavWp.setText(flyMap.waypointLabel(wpIndex) + " ▾");
+                float wz = flyMap.waypointZ(wpIndex);
+                if (wz > 0f) {
+                    navHeight = Math.max(RobotConfig.NAV_HEIGHT_MIN,
+                            Math.min(RobotConfig.NAV_HEIGHT_MAX, wz));
+                    etNavHeight.setText(String.format(Locale.US, "%.1f", navHeight));
+                }
+                navYaw = normalizeYaw(flyMap.waypointYaw(wpIndex));
+                if (etNavYaw != null) etNavYaw.setText(String.format(Locale.US, "%.0f", navYaw));
+                updateTempPointRender();
                 if (wpDialog != null) wpDialog.dismiss();
             });
             list.addView(row);
@@ -4036,8 +4223,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 LinearLayout col = new LinearLayout(this);
                 col.setOrientation(LinearLayout.VERTICAL);
                 LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                        0, dp(135), 1f);
-                clp.rightMargin = dp(4);
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                clp.rightMargin = dp(2);
                 markRow.addView(col, clp);
                 LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(28));
@@ -4048,6 +4235,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 if (mp instanceof ViewGroup) ((ViewGroup) mp).removeView(btnMapMark);
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                         0, dp(135), 1f);
+                // 记录当前位置是特殊功能按键，保留独立的玻璃大按钮样式，不与其他普通按钮对标
                 btnMapMark.setBackgroundResource(R.drawable.bg_btn_glass);
                 btnMapMark.setText("记录当前位置");
                 btnMapMark.setTextColor(0xFF1D2939);
@@ -5073,6 +5261,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 tvCoord.setText("坐标：—");
             }
             btnTakeoff.setText(t.flying ? R.string.land : R.string.takeoff);
+            refreshTeleServiceStatus();
+            if (quickEgoBtn != null) {
+                boolean canOp = !simMode && !quickEgoBusy && isDisarmed();
+                quickEgoBtn.setEnabled(canOp);
+                quickEgoBtn.setAlpha(canOp ? 1f : 0.45f);
+            }
 
             execMap.setDevicePositionMeters(t.posX, t.posY, t.altitude, t.heading, "Uav");
             cloudMap.setDevicePositionMeters(t.posX, t.posY, t.altitude, t.heading, "Uav");
@@ -5194,9 +5388,24 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
 
     @Override
     public void onServiceState(String unit, int state) {
+        final String unitName = unit;
+        final int stateRaw = state;
         runOnUiThread(() -> {
-            serviceCodes.put(unit, state);
-            boolean running = isServiceActive(state);
+            if ("sim".equals(unitName)) {
+                boolean sim = stateRaw == 1;
+                if (sim != simMode) {
+                    simMode = sim;
+                    refreshServiceButtons();
+                    if (quickEgoStatus != null || quickEgoBtn != null) {
+                        if (simMode) applyQuickEgoUi(1, null);
+                        else refreshQuickEgoStatus();
+                    }
+                }
+                return;
+            }
+            int code = (simMode && "ego_planner".equals(unitName)) ? 1 : stateRaw;
+            serviceCodes.put(unitName, code);
+            boolean running = isServiceActive(code);
             Boolean prev = serviceRunning.put(unit, running);
             refreshServiceButtons();
             boolean was = prev != null && prev;
@@ -5209,7 +5418,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             // 现场建任务弹窗 ego_planner 状态随 service_state 自动刷新（含启动中/停止中进度）
             if ("ego_planner".equals(unit) && !quickEgoBusy
                     && (quickEgoStatus != null || quickEgoBtn != null)) {
-                applyQuickEgoUi(state, null);
+                applyQuickEgoUi(code, null);
             }
         });
     }
@@ -5803,7 +6012,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         locAlertBanner.setOrientation(LinearLayout.HORIZONTAL);
         locAlertBanner.setGravity(Gravity.CENTER_VERTICAL);
         locAlertBanner.setBackgroundColor(0xFFD92D20);
-        locAlertBanner.setPadding(24, 14, 16, 14);
+        locAlertBanner.setPadding(dp(12), dp(7), dp(12), dp(7));
         locAlertBanner.setClickable(false);
         locAlertBanner.setFocusable(false);
         LinearLayout textCol = new LinearLayout(this);
@@ -5826,7 +6035,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         close.setText("关闭");
         close.setTextColor(0xFFFFFFFF);
         close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        close.setPadding(18, 10, 8, 10);
+        close.setPadding(dp(12), dp(9), dp(12), dp(9));
+        close.setMinHeight(dp(36));
+        close.setGravity(Gravity.CENTER);
         close.setOnClickListener(v -> {
             if (locAlertBanner != null) locAlertBanner.setVisibility(View.GONE);
             locDriftDismissed = true;

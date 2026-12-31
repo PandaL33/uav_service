@@ -172,7 +172,6 @@
                         android:id="@+id/btn_media_detail"
                         android:layout_width="0dp"
                         android:layout_height="60dp"
-                        android:layout_marginStart="12dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_btn_white"
                         android:gravity="center"

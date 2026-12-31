@@ -3,10 +3,10 @@
 """巡航/导航任务管理器（port of cruise_uav_task_manager，去除机库/MQTT/算法/录像）。
 
 流程（对齐 uav_service uav 模式）：
-  上报 STARTED → 切位置模式 → 启动 ego_planner.service →
+  上报 STARTED → 切位置模式 → 启动 ego_planner.service（已运行则复用，仅允许 disarm 状态启动）→
   逐航点执行（/goal_pose_3d，含 HOVER 暂停停靠、不可达降级）→
   完成后原点降落（/goal_pose_3d 发布原点目标，等待 SZD 慢降 + comms 落地监护上锁）→
-  停 ego_planner → 上报 COMPLETED
+  上报 COMPLETED（导航服务保持运行，由遥测栏在 disarm 状态手动启停）
 
 失效降级（对齐编排侧规则）：
 - 同一航点不可达重试 >= WAYPOINT_MAX_RETRY → 跳过该航点，consec += 1
@@ -30,6 +30,7 @@ from .config import (WAYPOINT_CONSEC_LIMIT, WAYPOINT_MAX_RETRY,
                      UNIT_EGO_PLANNER)
 from .goal_executor import GOAL_UNREACHABLE, STOPPED
 from .pcd_archive import PcdArchiver
+from .systemd_utils import unit_state
 from .task_event import TaskEvent
 
 logger = logging.getLogger('robot_app_service.cruise_manager')
@@ -368,7 +369,7 @@ class CruiseManager:
             logger.exception(f'下发巡航任务到无人机时出错: {str(e)}')
             self.events.publish(task_id, TaskEvent.ABORTED, message=str(e))
         finally:
-            self._stop_ego_planner_service()
+            # 导航服务（ego_planner）不随任务结束自动停止，由遥测栏在 disarm 状态手动启停
             # 仅当仍是本任务时才清状态，避免误清新任务的执行态
             with self._lock:
                 if self.current_task_id == task_id:
@@ -561,7 +562,14 @@ class CruiseManager:
 
         返回 False 表示启动期间任务被终止/替换；超时或 systemctl 失败抛异常。
         """
-        logger.info('启动ego_planner.service服务...')
+        logger.info('检查ego_planner.service服务...')
+        if unit_state(UNIT_EGO_PLANNER) == 'active':
+            logger.info('ego_planner.service 已运行，直接复用')
+            self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
+                                message='导航服务已运行，开始前往航点')
+            return True
+        if not self.telemetry.is_disarmed():
+            raise RuntimeError('仅允许在未解锁(disarm)状态下启动导航服务，请先上锁后再执行任务')
         start_t = time.monotonic()
         last_report = -1
         proc = subprocess.Popen(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER])
@@ -585,14 +593,6 @@ class CruiseManager:
             raise RuntimeError(f'启动导航服务 ego_planner 失败（systemctl exit={rc}）')
         logger.info(f'启动ego_planner.service服务操作完成，耗时 {time.monotonic() - start_t:.1f}s')
         return True
-
-    def _stop_ego_planner_service(self):
-        logger.info('停止ego_planner.service服务...')
-        try:
-            subprocess.Popen(['sudo', 'systemctl', 'stop', UNIT_EGO_PLANNER])
-        except Exception as e:
-            logger.error(f'停止 ego_planner 失败: {e}')
-        logger.info('停止ego_planner.service服务操作完成')
 
     @staticmethod
     def _progress(done: int, total: int) -> int:

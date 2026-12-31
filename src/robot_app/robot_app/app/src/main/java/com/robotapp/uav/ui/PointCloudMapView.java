@@ -24,9 +24,18 @@ import java.util.Locale;
  */
 public class PointCloudMapView extends View {
 
-    /** 取点回调：nx/ny 为相对视图的归一化坐标（0~1，原点左上）。 */
+    /** 是否将 HUD 信息文字绘制在左下角（任务视图作业地图使用） */
+    public void setHudBottom(boolean bottom) {
+        if (hudBottom == bottom) return;
+        hudBottom = bottom;
+        invalidate();
+    }
+
+    /** 取点回调：nx/ny 为相对视图的归一化坐标（0~1，原点左上）；
+     * yawDeg 为按下拖拽方向确定的 ENU 偏航角（度，0°=+X 东），单击未拖拽时为 Float.NaN。
+     */
     public interface OnPointPickListener {
-        void onPointPick(float nx, float ny);
+        void onPointPick(float nx, float ny, float yawDeg);
     }
 
     private float[] cloud;      // x,y,z 三元组平铺
@@ -58,9 +67,15 @@ public class PointCloudMapView extends View {
 
     // 取点与临时航点标记
     private boolean pickMode;
+    private boolean hudBottom;
     private OnPointPickListener pickListener;
+    /** 取点手势：按下确定航点位置，拖拽方向确定偏航角 */
+    private float pickDownX, pickDownY;
+    private float pickDownNX, pickDownNY;
+    private boolean pickDragging;
     private boolean hasTemp;
     private float tempNX, tempNY, tempH;
+    private float tempYaw;
     private float deviceMarkX = 0.5f, deviceMarkY = 0.5f, deviceHeading;
     private float deviceWx, deviceWy, deviceZ;
     private boolean deviceMeters;
@@ -208,6 +223,8 @@ public class PointCloudMapView extends View {
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 if (multiTouch) return true;
+                // 取点模式下单指拖拽用于确定航点偏航角，不再旋转视角
+                if (pickMode) return true;
                 // 单指旋转：dx 横向偏航、dy 纵向俯仰（distanceX/Y = 旧点-新点，取反向使画面跟随手指）
                 // 俯仰允许 0°（水平视角）~90°（正俯视）
                 yawDeg -= dx * 0.35f;
@@ -240,12 +257,10 @@ public class PointCloudMapView extends View {
                     float ny = n[1];
                     // 仅允许在点云世界范围内取点：范围外点击忽略，
                     // 避免归一化坐标被钳到 0/1 后读数固定为 ±MAP_RANGE_M
-                    float wx = (nx - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-                    float wy = (ny - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-                    if (wx < minX || wx > minX + worldW || wy < minY || wy > minY + worldH) {
+                    if (!inCloudRange(nx, ny)) {
                         return true;
                     }
-                    pickListener.onPointPick(nx, ny);
+                    pickListener.onPointPick(nx, ny, Float.NaN);
                     return true;
                 }
                 return super.onSingleTapUp(e);
@@ -401,11 +416,16 @@ public class PointCloudMapView extends View {
         pickListener = l;
     }
 
-    /** 渲染绿色临时航点标记（nx/ny 归一化，h 米）。 */
+    /** 渲染绿色临时航点标记（nx/ny 归一化，h 米，yawDeg 偏航角 ENU 度）。 */
     public void setTempPoint(float nx, float ny, float h) {
+        setTempPoint(nx, ny, h, 0f);
+    }
+
+    public void setTempPoint(float nx, float ny, float h, float yawDeg) {
         tempNX = nx;
         tempNY = ny;
         tempH = h;
+        tempYaw = yawDeg;
         hasTemp = true;
         invalidate();
     }
@@ -727,6 +747,13 @@ public class PointCloudMapView extends View {
             float wz = waypointZ(i);
             float sx = projX(wx, wy);
             float sy = projY(wx, wy, wz);
+            float gy = projY(wx, wy, 0f);
+            if (gy - sy > 4f) {
+                devicePaint.setStyle(Paint.Style.STROKE);
+                devicePaint.setStrokeWidth(2f);
+                devicePaint.setColor(0x88F04438);
+                canvas.drawLine(sx, sy, sx, gy, devicePaint);
+            }
             // 红色三角航点标记：箭头指向航向角（0° 朝北/屏幕上方）
             float head = wpHeads != null && i < wpHeads.length ? wpHeads[i] : 0f;
             canvas.save();
@@ -747,7 +774,8 @@ public class PointCloudMapView extends View {
             if (!compact && wpLabels != null && i < wpLabels.length && wpLabels[i] != null) {
                 devicePaint.setStyle(Paint.Style.FILL);
                 devicePaint.setTextSize(24f);
-                canvas.drawText(wpLabels[i], sx + 13f, sy + 8f, devicePaint);
+                canvas.drawText(wpLabels[i] + String.format(java.util.Locale.US, " %.1fm", wz),
+                        sx + 13f, sy + 8f, devicePaint);
             }
         }
     }
@@ -781,6 +809,23 @@ public class PointCloudMapView extends View {
             devicePaint.setTextSize(28f);
             canvas.drawText(deviceLabel, sx + 14f, sy + 10f, devicePaint);
         }
+    }
+
+    /** 归一化坐标是否落在点云世界范围内 */
+    private boolean inCloudRange(float nx, float ny) {
+        if (cloud == null || pointCount <= 0 || scale <= 0f) return false;
+        float wx = (nx - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        float wy = (ny - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        return wx >= minX && wx <= minX + worldW && wy >= minY && wy <= minY + worldH;
+    }
+
+    /** 由两点归一化坐标求世界 ENU 方向角（度，0°=+X 东，逆时针为正） */
+    private float worldYawBetween(float nx1, float ny1, float nx2, float ny2) {
+        float wx1 = (nx1 - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        float wy1 = (ny1 - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        float wx2 = (nx2 - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        float wy2 = (ny2 - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        return (float) Math.toDegrees(Math.atan2(wy2 - wy1, wx2 - wx1));
     }
 
     /** 屏幕坐标 -> 共享归一化坐标（±MAP_RANGE_M 米帧）：反投影到 z=0 地面平面。 */
@@ -974,22 +1019,45 @@ public class PointCloudMapView extends View {
         }
     }
 
-    /** 绿色临时航点标记：大圆点 + 白描边，随三维视角实时跟随。 */
+    /** 绿色临时航点标记：按偏航角旋转的箭头 + 白描边，随三维视角实时跟随。 */
     private void drawTempMark(Canvas canvas) {
         if (!hasTemp || pointCount <= 0) return;
         float d = getResources().getDisplayMetrics().density;
         float wx = (tempNX - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
         float wy = (tempNY - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
         float sx = projX(wx, wy);
-        float sy = projY(wx, wy, 0f);
+        float sy = projY(wx, wy, tempH);
+        // 目标点按实际高度投影，并画垂线落到地面（高度 0）便于辨认高度
+        float gy = projY(wx, wy, 0f);
+        if (gy - sy > 4f * d) {
+            mark.setStyle(Paint.Style.STROKE);
+            mark.setStrokeWidth(2f * d);
+            mark.setColor(0xAA22C55E);
+            canvas.drawLine(sx, gy, sx, sy, mark);
+        }
+        // 箭头指向偏航方向（ENU 度，与已标注航点一致）
+        canvas.save();
+        canvas.rotate(waypointScreenRotation(wx, wy, tempH, tempYaw), sx, sy);
+        wpPath.reset();
+        wpPath.moveTo(sx, sy - 13f * d);
+        wpPath.lineTo(sx - 10f * d, sy + 10f * d);
+        wpPath.lineTo(sx, sy + 4f * d);
+        wpPath.lineTo(sx + 10f * d, sy + 10f * d);
+        wpPath.close();
         mark.setStyle(Paint.Style.FILL);
         mark.setColor(0xFF22C55E);
-        canvas.drawCircle(sx, sy, 9f * d, mark);
+        canvas.drawPath(wpPath, mark);
         mark.setStyle(Paint.Style.STROKE);
         mark.setStrokeWidth(2.5f * d);
         mark.setColor(0xFFFFFFFF);
-        canvas.drawCircle(sx, sy, 9f * d, mark);
+        canvas.drawPath(wpPath, mark);
+        canvas.restore();
         mark.setStyle(Paint.Style.FILL);
+        if (!compact) {
+            markText.setTextSize(14f * d);
+            canvas.drawText(String.format(java.util.Locale.US, "临时点 %.1fm %.0f°", tempH, tempYaw),
+                    sx + 12f * d, sy - 10f * d, markText);
+        }
     }
 
     /** 蓝色停机坪标注：世界坐标 (0,0) 处圆点 + "停机坪"文字，随三维视角实时跟随。 */
@@ -1045,20 +1113,23 @@ public class PointCloudMapView extends View {
     private void drawHud(Canvas canvas) {
         if (compact) return;
         info.setTextAlign(Paint.Align.LEFT);
+        // 任务视图（作业地图）将 HUD 信息移到左下角，避免遮挡顶部控制栏
+        float line1Y = hudBottom ? getHeight() - 90f : 96f;
+        float line2Y = hudBottom ? getHeight() - 42f : 144f;
         if (zClip) {
             canvas.drawText(String.format(Locale.US,
                             "点云地图 · 高度裁剪 %.1fm ~ %.1fm（全云 %.1fm ~ %.1fm）· 范围 %.0fm x %.0fm",
                             zClipLo, zClipHi, zMin, zMax, worldW, worldH),
-                    42f, 96f, info);
+                    42f, line1Y, info);
         } else {
             canvas.drawText(String.format(Locale.US,
                             "点云地图 · 高度 %.1fm ~ %.1fm · 范围 %.0fm x %.0fm",
                             zMin, zMax, worldW, worldH),
-                    42f, 96f, info);
+                    42f, line1Y, info);
         }
         String viewName = viewMode == 0 ? "全图" : (viewMode == 1 ? "跟随设备" : "机头朝上");
-        canvas.drawText((pickMode ? "点击取点 · " : "")
-                + "单指旋转 · 双指缩放/平移 · 双击复位 · 视角:" + viewName, 42f, 144f, info);
+        canvas.drawText((pickMode ? "按下拖拽定偏航 · " : "")
+                + "单指旋转 · 双指缩放/平移 · 双击复位 · 视角:" + viewName, 42f, line2Y, info);
     }
 
     @Override
@@ -1095,6 +1166,52 @@ public class PointCloudMapView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         scaleDetector.onTouchEvent(event);
         int action = event.getActionMasked();
+        // 取点模式单指手势：按下确定航点位置并预览标记，拖拽方向确定偏航角，抬起提交
+        if (pickMode && event.getPointerCount() == 1 && !multiTouch) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                pickDownX = event.getX();
+                pickDownY = event.getY();
+                pickDragging = false;
+                float[] n = screenToNorm(pickDownX, pickDownY);
+                pickDownNX = n[0];
+                pickDownNY = n[1];
+                if (inCloudRange(pickDownNX, pickDownNY)) {
+                    tempNX = pickDownNX;
+                    tempNY = pickDownNY;
+                    hasTemp = true;
+                    dirty = true;
+                    invalidate();
+                }
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (inCloudRange(pickDownNX, pickDownNY)) {
+                    float dx = event.getX() - pickDownX;
+                    float dy = event.getY() - pickDownY;
+                    if (!pickDragging && Math.hypot(dx, dy) > 8f) pickDragging = true;
+                    if (pickDragging) {
+                        float[] nu = screenToNorm(event.getX(), event.getY());
+                        tempYaw = worldYawBetween(pickDownNX, pickDownNY, nu[0], nu[1]);
+                        dirty = true;
+                        invalidate();
+                    }
+                }
+            } else if (action == MotionEvent.ACTION_UP) {
+                if (pickDragging && inCloudRange(pickDownNX, pickDownNY)) {
+                    float[] nu = screenToNorm(event.getX(), event.getY());
+                    tempYaw = worldYawBetween(pickDownNX, pickDownNY, nu[0], nu[1]);
+                    tempNX = pickDownNX;
+                    tempNY = pickDownNY;
+                    hasTemp = true;
+                    pickDragging = false;
+                    dirty = true;
+                    invalidate();
+                    if (pickListener != null) pickListener.onPointPick(tempNX, tempNY, tempYaw);
+                    return true;
+                }
+                pickDragging = false;
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                pickDragging = false;
+            }
+        }
         if (action == MotionEvent.ACTION_DOWN) {
             multiTouch = false;
             hasMulti = false;

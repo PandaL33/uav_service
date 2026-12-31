@@ -282,6 +282,7 @@ SIM_SLAM_ROOT = os.path.join(SIM_ROBOT_APP_HOME, 'slam_data')
 SIM_PLATFORM_PCD_PATH = os.path.join(SIM_SLAM_ROOT, '3d_map', '3dmap.pcd')
 SIM_ROBOT_APP_LEGACY_ROOT = '/tmp/uav_offline_sim/robot_app'
 SIM_ROBOT_APP_CONFIG_OVERRIDES: Dict[str, Any] = {
+    'SIM_MODE': True,
     'PCD_FILE_PATH': SIM_PLATFORM_PCD_PATH,
     'MAP_PCD_RAW_PATH': os.path.join(SIM_SLAM_ROOT, 'pcd', 'test.pcd'),
     'MAP_PCD_COMPRESS_PATH': os.path.join(SIM_SLAM_ROOT, 'pcd', 'test_compress.pcd'),

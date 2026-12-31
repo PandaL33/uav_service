@@ -42,7 +42,11 @@ import androidx.annotation.Nullable;
 public class FlyMapView extends View {
 
     public interface OnPointPickListener {
-        void onPick(float x, float y);
+        /**
+         * 取点回调：x/y 为归一化坐标；yawDeg 为按下拖拽方向确定的偏航角
+         * （ENU 度，0°=+X 东），单击未拖拽时为 Float.NaN（保持原偏航角不变）。
+         */
+        void onPick(float x, float y, float yawDeg);
     }
 
     public static final int LAYER_CAMPUS = 0;
@@ -80,7 +84,12 @@ public class FlyMapView extends View {
     private float tempX;
     private float tempY;
     private float tempHeight = 3f;
+    private float tempYaw = 0f;
     private OnPointPickListener pickListener;
+    /** 取点手势：按下确定航点位置，拖拽方向确定偏航角 */
+    private float pickDownX, pickDownY;
+    private float pickDownNX, pickDownNY;
+    private boolean pickDragging;
 
     public FlyMapView(Context context) {
         super(context);
@@ -144,15 +153,17 @@ public class FlyMapView extends View {
     private final List<float[]> extraWp = new ArrayList<>();
     private final List<String> extraWpName = new ArrayList<>();
 
-    /** 设置返航预设点（机载下发，ENU 米坐标） */
+    /** 设置返航预设点（机载下发，ENU 米坐标；第 4 项为偏航角，单位度） */
     public void setPresetPoints(float[][] ptsMeters, String[] names) {
         presetWp.clear();
         presetName.clear();
         if (ptsMeters != null) {
             for (int i = 0; i < ptsMeters.length; i++) {
+                float z = ptsMeters[i].length > 2 ? ptsMeters[i][2] : 0f;
+                float yaw = ptsMeters[i].length > 3 ? ptsMeters[i][3] : 0f;
                 presetWp.add(new float[]{
                         clamp01(0.5f + ptsMeters[i][0] / (2f * RobotConfig.MAP_RANGE_M)),
-                        clamp01(0.5f + ptsMeters[i][1] / (2f * RobotConfig.MAP_RANGE_M))});
+                        clamp01(0.5f + ptsMeters[i][1] / (2f * RobotConfig.MAP_RANGE_M)), z, yaw});
                 presetName.add(names != null && i < names.length && names[i] != null ? names[i] : "P-" + (i + 1));
             }
         }
@@ -187,8 +198,16 @@ public class FlyMapView extends View {
     }
     /** 添加临时航点（归一化坐标），返回显示名 */
     public String addWaypoint(float nx, float ny) {
+        return addWaypoint(nx, ny, 0f);
+    }
+
+    public String addWaypoint(float nx, float ny, float z) {
+        return addWaypoint(nx, ny, z, 0f);
+    }
+
+    public String addWaypoint(float nx, float ny, float z, float yawDeg) {
         String name = "A" + (extraWp.size() + 1) + " 临时";
-        extraWp.add(new float[]{nx, ny});
+        extraWp.add(new float[]{nx, ny, z, yawDeg});
         extraWpName.add(name);
         invalidate();
         return name;
@@ -219,6 +238,24 @@ public class FlyMapView extends View {
         return presetWp.get(index)[1];
     }
 
+    /** 航点高度（米），与预设点/临时点同步用于三维点云图投影 */
+    public float waypointZ(int index) {
+        int n = presetWp.size() + extraWp.size();
+        if (index < 0 || index >= n) return 0f;
+        float[] wp = index >= presetWp.size()
+                ? extraWp.get(index - presetWp.size()) : presetWp.get(index);
+        return wp.length > 2 ? wp[2] : 0f;
+    }
+
+    /** 航点偏航角（度，ENU：0°=+X 东，逆时针为正） */
+    public float waypointYaw(int index) {
+        int n = presetWp.size() + extraWp.size();
+        if (index < 0 || index >= n) return 0f;
+        float[] wp = index >= presetWp.size()
+                ? extraWp.get(index - presetWp.size()) : presetWp.get(index);
+        return wp.length > 3 ? wp[3] : 0f;
+    }
+
     public String layerName() {
         if (layer == LAYER_SATELLITE) return "卫星影像";
         if (layer == LAYER_FLOOR) return "楼层平面图";
@@ -240,10 +277,15 @@ public class FlyMapView extends View {
     }
 
     public void setTempPoint(float x, float y, float height) {
+        setTempPoint(x, y, height, 0f);
+    }
+
+    public void setTempPoint(float x, float y, float height, float yawDeg) {
         hasTemp = true;
         tempX = clamp01(x);
         tempY = clamp01(y);
         tempHeight = height;
+        tempYaw = yawDeg;
         invalidate();
     }
 
@@ -260,6 +302,17 @@ public class FlyMapView extends View {
         return Math.max(0f, Math.min(1f, v));
     }
 
+    /** 屏幕坐标 -> 当前地图层归一化坐标 */
+    private float[] pickNorm(float sx, float sy) {
+        if (layer == LAYER_SATELLITE) {
+            float k = currentK();
+            float[] off = satelliteOffset(getWidth(), getHeight(), k);
+            return new float[]{clamp01((sx - off[0]) / k), clamp01((sy - off[1]) / k)};
+        }
+        return new float[]{clamp01(sx / Math.max(1, getWidth())),
+                clamp01(sy / Math.max(1, getHeight()))};
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (layer == LAYER_SATELLITE && !pickMode) {
@@ -267,19 +320,54 @@ public class FlyMapView extends View {
             handled = gestures.onTouchEvent(event) || handled;
             return handled || super.onTouchEvent(event);
         }
-        if (pickMode && event.getAction() == MotionEvent.ACTION_UP) {
-            float nx;
-            float ny;
-            if (layer == LAYER_SATELLITE) {
-                float k = currentK();
-                float[] off = satelliteOffset(getWidth(), getHeight(), k);
-                nx = clamp01((event.getX() - off[0]) / k);
-                ny = clamp01((event.getY() - off[1]) / k);
-            } else {
-                nx = clamp01(event.getX() / Math.max(1, getWidth()));
-                ny = clamp01(event.getY() / Math.max(1, getHeight()));
+        if (pickMode) {
+            // 地图标注航点：按下处为航点位置，拖拽方向为偏航角（屏幕 x 右 y 下 -> ENU 逆时针为正）
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                pickDownX = event.getX();
+                pickDownY = event.getY();
+                pickDragging = false;
+                float[] n = pickNorm(pickDownX, pickDownY);
+                pickDownNX = n[0];
+                pickDownNY = n[1];
+                tempX = pickDownNX;
+                tempY = pickDownNY;
+                hasTemp = true;
+                invalidate();
+                return true;
             }
-            if (pickListener != null) pickListener.onPick(nx, ny);
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = event.getX() - pickDownX;
+                float dy = event.getY() - pickDownY;
+                if (!pickDragging && Math.hypot(dx, dy) > dp(8f)) pickDragging = true;
+                if (pickDragging) {
+                    tempYaw = (float) Math.toDegrees(Math.atan2(-dy, dx));
+                    invalidate();
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                float dx = event.getX() - pickDownX;
+                float dy = event.getY() - pickDownY;
+                boolean dragged = pickDragging || Math.hypot(dx, dy) > dp(8f);
+                float yawOut = Float.NaN;
+                if (dragged) {
+                    yawOut = (float) Math.toDegrees(Math.atan2(-dy, dx));
+                    tempYaw = yawOut;
+                }
+                tempX = pickDownNX;
+                tempY = pickDownNY;
+                hasTemp = true;
+                pickDragging = false;
+                invalidate();
+                if (pickListener != null) pickListener.onPick(tempX, tempY, yawOut);
+                return true;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                pickDragging = false;
+                invalidate();
+                return true;
+            }
             return true;
         }
         return super.onTouchEvent(event);
@@ -607,19 +695,30 @@ public class FlyMapView extends View {
     private void drawTemp(Canvas c, int w, int h) {
         float x = tempX * w;
         float y = tempY * h;
+        // 临时目标点：按偏航角旋转的橙色箭头（ENU 0°=+X 东，屏幕 x 右 y 下）
+        c.save();
+        c.rotate(tempYaw + 90f, x, y);
+        Path arrow = new Path();
+        arrow.moveTo(x, y - dp(14));
+        arrow.lineTo(x - dp(10.5f), y + dp(11));
+        arrow.lineTo(x, y + dp(5));
+        arrow.lineTo(x + dp(10.5f), y + dp(11));
+        arrow.close();
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0x42F79009);
         c.drawCircle(x, y, dp(19.5f), paint);
         paint.setColor(0xFFF79009);
-        c.drawCircle(x, y, dp(10.5f), paint);
+        c.drawPath(arrow, paint);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(3));
+        paint.setStrokeWidth(dp(2.5f));
         paint.setColor(Color.WHITE);
-        c.drawCircle(x, y, dp(10.5f), paint);
+        c.drawPath(arrow, paint);
+        c.restore();
         text.setColor(0xFFFDB022);
         text.setTextSize(dp(15));
         text.setFakeBoldText(true);
-        c.drawText(String.format(java.util.Locale.US, "临时点 %.1fm", tempHeight), x + dp(18), y + dp(6), text);
+        c.drawText(String.format(java.util.Locale.US, "临时点 %.1fm %.0f°", tempHeight, tempYaw),
+                x + dp(18), y + dp(6), text);
         text.setFakeBoldText(false);
     }
 }
