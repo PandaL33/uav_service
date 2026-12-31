@@ -617,6 +617,9 @@ class RobotAppServiceNode(Node):
             return True, '已停止'
         if action not in ('start', 'stop', 'restart'):
             return False, '未知 SERVICE 操作: ' + action
+        # 导航服务（ego_planner）全局仅允许在 disarm（未解锁）状态下启停，禁止空中关闭/现场重启
+        if unit == config.UNIT_EGO_PLANNER and not self.telemetry.is_disarmed():
+            return False, '仅允许在未解锁(disarm)状态下启停导航服务'
         # 启停可能耗时较久（互斥服务停止、雷达待机等）：后台执行并立即返回，
         # 进度由 /robot_app/service_state 状态码（2 启动中 / 3 停止中）持续上报
         threading.Thread(target=self._run_service_action,
@@ -638,6 +641,9 @@ class RobotAppServiceNode(Node):
         action = 'start' if parts[1].lower() == 'on' else 'stop'
         results = []
         for unit in config.SERVICE_UNITS:
+            if unit == config.UNIT_EGO_PLANNER and not self.telemetry.is_disarmed():
+                results.append('%s:已跳过(仅允许disarm状态启停)' % unit)
+                continue
             ok, msg = systemctl(action, unit)
             results.append('%s:%s' % (unit, 'ok' if ok else msg))
         return True, '; '.join(results)
@@ -685,9 +691,9 @@ class RobotAppServiceNode(Node):
     def _handle_nav_goto(self, parts, raw):
         """NAV:GOTO:x,y,z[,d]：手动指点飞行（x/y/z 为 ENU 米坐标，d 为偏航角）。
 
-        与巡航任务执行同链路：切位置模式 → 启动 ego_planner.service →
-        GoalExecutor 向 /goal_pose_3d 持续推送目标点并判定到达/受阻 →
-        停规划交回控制权 → 停止 ego_planner。异步线程执行，结果经
+        导航服务需提前在 disarm 状态下通过遥测栏「启动导航」开启，指点飞行只复用运行中的 ego_planner：
+        切位置模式 → GoalExecutor 向 /goal_pose_3d 持续推送目标点并判定到达/受阻 →
+        停规划交回控制权（不再自动启停 ego_planner）。异步线程执行，结果经
         /robot_app/task_event 上报（taskId=manual_goto）。"""
         if len(parts) < 2 or parts[1].upper() != 'GOTO':
             return False, '未知 NAV 指令'
@@ -695,6 +701,8 @@ class RobotAppServiceNode(Node):
             return False, '任务执行中，暂不接受指点飞行'
         if self.mapping.is_running():
             return False, '建图任务执行中，暂不接受指点飞行'
+        if unit_state(config.UNIT_EGO_PLANNER) != 'active':
+            return False, '导航服务未启动，请先在未解锁(disarm)状态下启动导航'
         payload = raw.split(':', 2)[2] if raw.count(':') >= 2 else ''
         try:
             coords = [float(v.strip()) for v in payload.split(',') if v.strip()]
@@ -709,14 +717,11 @@ class RobotAppServiceNode(Node):
             pos['x'], pos['y'], pos['z'])
 
     def _run_manual_goto(self, pos):
-        """指点飞行执行体（任务线程）：与 cruise_manager._run 同样的启停流程。"""
+        """指点飞行执行体（任务线程）：复用已在 disarm 状态下启动的 ego_planner。"""
         task_id = 'manual_goto'
         log = self.get_logger()
         try:
             self.fc.engage_position_mode()
-            log.info('启动ego_planner.service服务...')
-            subprocess.run(['sudo', 'systemctl', 'start', config.UNIT_EGO_PLANNER],
-                           timeout=260)
             self.goal_executor.set_stop_action(False)
             result = self.goal_executor.walk_to_pos_3d(pos, task_id=task_id)
             if result.get('success', False):
@@ -733,11 +738,8 @@ class RobotAppServiceNode(Node):
             self.events.publish(task_id, TaskEvent.ABORTED,
                                 message='指点飞行异常: ' + str(exc))
         finally:
+            # 只交回控制权，不停止 ego_planner（导航服务由遥测栏在 disarm 状态下手动启停）
             self.fc.publish_stop_planning()
-            try:
-                subprocess.Popen(['sudo', 'systemctl', 'stop', config.UNIT_EGO_PLANNER])
-            except Exception:
-                pass
 
     def _handle_flight(self, parts):
         if len(parts) < 2:

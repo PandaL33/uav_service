@@ -494,6 +494,28 @@
                 android:layout_width="0dp"
                 android:layout_height="1.5dp"
                 android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/tv_tele_nav_state"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:text="导航: 已停止"
+                android:textColor="#98A2B3"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btn_tele_nav_toggle"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:background="@drawable/bg_btn_dark"
+                android:gravity="center"
+                android:minWidth="64dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="启动导航"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout

@@ -150,9 +150,10 @@ public class FlyMapView extends View {
         presetName.clear();
         if (ptsMeters != null) {
             for (int i = 0; i < ptsMeters.length; i++) {
+                float z = ptsMeters[i].length > 2 ? ptsMeters[i][2] : 0f;
                 presetWp.add(new float[]{
                         clamp01(0.5f + ptsMeters[i][0] / (2f * RobotConfig.MAP_RANGE_M)),
-                        clamp01(0.5f + ptsMeters[i][1] / (2f * RobotConfig.MAP_RANGE_M))});
+                        clamp01(0.5f + ptsMeters[i][1] / (2f * RobotConfig.MAP_RANGE_M)), z});
                 presetName.add(names != null && i < names.length && names[i] != null ? names[i] : "P-" + (i + 1));
             }
         }
@@ -187,8 +188,12 @@ public class FlyMapView extends View {
     }
     /** 添加临时航点（归一化坐标），返回显示名 */
     public String addWaypoint(float nx, float ny) {
+        return addWaypoint(nx, ny, 0f);
+    }
+
+    public String addWaypoint(float nx, float ny, float z) {
         String name = "A" + (extraWp.size() + 1) + " 临时";
-        extraWp.add(new float[]{nx, ny});
+        extraWp.add(new float[]{nx, ny, z});
         extraWpName.add(name);
         invalidate();
         return name;
@@ -217,6 +222,15 @@ public class FlyMapView extends View {
         if (index < 0 || index >= n) return 0.5f;
         if (index >= presetWp.size()) return extraWp.get(index - presetWp.size())[1];
         return presetWp.get(index)[1];
+    }
+
+    /** 航点高度（米），与预设点/临时点同步用于三维点云图投影 */
+    public float waypointZ(int index) {
+        int n = presetWp.size() + extraWp.size();
+        if (index < 0 || index >= n) return 0f;
+        float[] wp = index >= presetWp.size()
+                ? extraWp.get(index - presetWp.size()) : presetWp.get(index);
+        return wp.length > 2 ? wp[2] : 0f;
     }
 
     public String layerName() {

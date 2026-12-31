@@ -727,6 +727,13 @@ public class PointCloudMapView extends View {
             float wz = waypointZ(i);
             float sx = projX(wx, wy);
             float sy = projY(wx, wy, wz);
+            float gy = projY(wx, wy, 0f);
+            if (gy - sy > 4f) {
+                devicePaint.setStyle(Paint.Style.STROKE);
+                devicePaint.setStrokeWidth(2f);
+                devicePaint.setColor(0x88F04438);
+                canvas.drawLine(sx, sy, sx, gy, devicePaint);
+            }
             // 红色三角航点标记：箭头指向航向角（0° 朝北/屏幕上方）
             float head = wpHeads != null && i < wpHeads.length ? wpHeads[i] : 0f;
             canvas.save();
@@ -747,7 +754,8 @@ public class PointCloudMapView extends View {
             if (!compact && wpLabels != null && i < wpLabels.length && wpLabels[i] != null) {
                 devicePaint.setStyle(Paint.Style.FILL);
                 devicePaint.setTextSize(24f);
-                canvas.drawText(wpLabels[i], sx + 13f, sy + 8f, devicePaint);
+                canvas.drawText(wpLabels[i] + String.format(java.util.Locale.US, " %.1fm", wz),
+                        sx + 13f, sy + 8f, devicePaint);
             }
         }
     }
@@ -981,7 +989,15 @@ public class PointCloudMapView extends View {
         float wx = (tempNX - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
         float wy = (tempNY - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
         float sx = projX(wx, wy);
-        float sy = projY(wx, wy, 0f);
+        float sy = projY(wx, wy, tempH);
+        // 目标点按实际高度投影，并画垂线落到地面（高度 0）便于辨认高度
+        float gy = projY(wx, wy, 0f);
+        if (gy - sy > 4f * d) {
+            mark.setStyle(Paint.Style.STROKE);
+            mark.setStrokeWidth(2f * d);
+            mark.setColor(0xAA22C55E);
+            canvas.drawLine(sx, gy, sx, sy, mark);
+        }
         mark.setStyle(Paint.Style.FILL);
         mark.setColor(0xFF22C55E);
         canvas.drawCircle(sx, sy, 9f * d, mark);
@@ -990,6 +1006,11 @@ public class PointCloudMapView extends View {
         mark.setColor(0xFFFFFFFF);
         canvas.drawCircle(sx, sy, 9f * d, mark);
         mark.setStyle(Paint.Style.FILL);
+        if (!compact) {
+            markText.setTextSize(14f * d);
+            canvas.drawText(String.format(java.util.Locale.US, "临时点 %.1fm", tempH),
+                    sx + 12f * d, sy - 10f * d, markText);
+        }
     }
 
     /** 蓝色停机坪标注：世界坐标 (0,0) 处圆点 + "停机坪"文字，随三维视角实时跟随。 */
