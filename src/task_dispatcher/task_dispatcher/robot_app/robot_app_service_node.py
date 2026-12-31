@@ -31,14 +31,18 @@
   CLOUD:GET                           获取累计已采点云（/lio/cloud_world/web_processed 逐帧累积），分块发布到 /robot_app/grid_pcd
   CLOUD:FILE:GET:<日期/文件名>         下发归档点云文件 1.5m 体素降采样数据，分块发布到 /robot_app/cloud_file
   CLOUD:DEL:<日期/文件名>              删除机载归档点云文件（删除后自动清理空的日/月目录）
-  NAV:GOTO:x,y,z[,d]                  手动指点飞行：启动 ego_planner.service 并向 /goal_pose_3d
-                                      持续推送目标点（复用 GoalExecutor），到达后停规划交回
-                                      控制权并停止 ego_planner，结果经 /robot_app/task_event 上报
+  NAV:GOTO:x,y,z[,d]                  手动指点飞行：复用运行中的 ego_planner 并向
+                                      /goal_pose_3d 持续推送目标点（复用 GoalExecutor，
+                                      d 为偏航角弧度），到达/失败后交回控制权；
+                                      同一时间仅保留一个目标点，新目标会取消旧目标
+  POSE:INIT:x,y,z,yaw                 发送初始位姿到 /initialpose（lidar_localization 地图匹配，
+                                      yaw 单位度，frame_id=map），用于非原点起飞
 """
 
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -65,6 +69,11 @@ try:
     from rcl_interfaces.srv import SetParameters
 except ImportError:  # rcl_interfaces 缺失时禁用避障参数热更新
     Parameter = ParameterType = ParameterValue = SetParameters = None
+
+try:
+    from geometry_msgs.msg import PoseWithCovarianceStamped
+except ImportError:  # geometry_msgs 缺失时禁用 POSE:INIT 初始定位
+    PoseWithCovarianceStamped = None
 
 from . import config
 from . import cloud_catalog
@@ -139,6 +148,18 @@ class RobotAppServiceNode(Node):
         # ---------------- App 链路 ----------------
         self.uav_command_pub = self.create_publisher(String, '/uav_command', 10)
         self.state_pub = self.create_publisher(String, '/robot_app/service_state', 10)
+        # 初始位姿发布（lidar_localization 订阅 /initialpose，frame_id=map）
+        self.initialpose_pub = None
+        if PoseWithCovarianceStamped is not None:
+            self.initialpose_pub = self.create_publisher(
+                PoseWithCovarianceStamped, '/initialpose', 10)
+
+        # 指点飞行单目标互斥：同一时间只允许一个目标点，新目标取消旧目标
+        self._manual_goto_lock = threading.Lock()
+        self._goto_req_lock = threading.Lock()
+        self._manual_goto_thread = None
+        self._manual_goto_active = False
+        self._manual_goto_seq = 0
 
         self.algo_client = None
         if AlgoControl is not None:
@@ -169,6 +190,18 @@ class RobotAppServiceNode(Node):
 
         parts = raw.split(':')
         kind = parts[0].upper()
+        # 指点飞行执行期间拒绝其他坐标类指令干扰，直到到达/失败或新目标取消旧目标
+        if self._manual_goto_active:
+            if kind == 'TASK' and len(parts) > 1 and parts[1].upper() == 'EXEC':
+                response.success = False
+                response.message = '指点飞行执行中，暂不接受任务执行'
+                return response
+            if kind == 'UAV':
+                payload = raw[len('UAV:'):].strip().upper()
+                if payload.startswith(('GOTO', 'MOVE', 'WAYPOINT', 'TASK')):
+                    response.success = False
+                    response.message = '指点飞行执行中，暂不接受其他坐标指令'
+                    return response
         # 权限/冲突守卫：平台任务执行期间拒绝 App 的飞控/任务/建图类指令
         if self.platform_bridge is not None:
             allowed, reason = self.platform_bridge.check_app_command(raw)
@@ -214,6 +247,8 @@ class RobotAppServiceNode(Node):
                 response.success, response.message = self._handle_cloud_get(parts)
             elif kind == 'NAV':
                 response.success, response.message = self._handle_nav_goto(parts, raw)
+            elif kind == 'POSE':
+                response.success, response.message = self._handle_pose(parts, raw)
             elif kind == 'ESTOP':
                 response.success, response.message = self._handle_estop()
             elif kind == 'AVOID':
@@ -357,7 +392,8 @@ class RobotAppServiceNode(Node):
                                 presets.append({'name': f'A{i}',
                                                 'x': float(w.get('x', 0.0)),
                                                 'y': float(w.get('y', 0.0)),
-                                                'z': float(w.get('z', 1.0))})
+                                                'z': float(w.get('z', 1.0)),
+                                                'yaw': float(w.get('yaw', 0.0))})
                     except Exception as exc:
                         self.get_logger().warning(f'读取已标注航点失败: {exc}')
             presets_json = json.dumps(presets, ensure_ascii=False)
@@ -401,10 +437,11 @@ class RobotAppServiceNode(Node):
                 f'{removed.get("y", 0):.2f})，剩余 {len(wps)} 个')
             return True, f'已删除航点 A{idx}，剩余 {len(wps)} 个'
         if len(parts) < 4 or action != 'ADD':
-            return False, '格式应为 WAYPT:ADD:<x>:<y>[:<z>]、WAYPT:DEL:<序号> 或 WAYPT:PRESETS'
+            return False, '格式应为 WAYPT:ADD:<x>:<y>[:<z>[:<yaw>]]、WAYPT:DEL:<序号> 或 WAYPT:PRESETS'
         try:
             x, y = float(parts[2]), float(parts[3])
             z = float(parts[4]) if len(parts) > 4 and parts[4] else 1.0
+            yaw = float(parts[5]) if len(parts) > 5 and parts[5] else 0.0
         except ValueError:
             return False, '航点坐标解析失败'
         md5 = self._pcd_md5()
@@ -422,12 +459,13 @@ class RobotAppServiceNode(Node):
         wps = data.get('waypoints')
         if not isinstance(wps, list):
             wps = []
-        wps.append({'x': x, 'y': y, 'z': z, 'ts': int(time.time() * 1000)})
+        wps.append({'x': x, 'y': y, 'z': z, 'yaw': yaw, 'ts': int(time.time() * 1000)})
         data['waypoints'] = wps
         data['updated_ts'] = int(time.time() * 1000)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-        self.get_logger().info(f'航点已添加: ({x:.2f}, {y:.2f}, {z:.1f}) -> {path} 共{len(wps)}个')
-        return True, f'航点已添加 ({x:.2f},{y:.2f},{z:.1f})，当前共{len(wps)}个'
+        self.get_logger().info(
+            f'航点已添加: ({x:.2f}, {y:.2f}, {z:.1f}, {yaw:.0f}°) -> {path} 共{len(wps)}个')
+        return True, f'航点已添加 ({x:.2f},{y:.2f},{z:.1f},{yaw:.0f}°)，当前共{len(wps)}个'
 
     def _pcd_md5(self):
         p = Path(config.PCD_FILE_PATH)
@@ -606,6 +644,12 @@ class RobotAppServiceNode(Node):
         if len(parts) < 3:
             return False, '格式应为 SERVICE:<unit>:<start|stop|restart|status>'
         unit, action = parts[1], parts[2].lower()
+        if unit == config.UNIT_EGO_PLANNER and config.SIM_MODE:
+            if action == 'status':
+                return True, '运行中'
+            if action == 'start':
+                return True, '仿真环境导航常驻运行中'
+            return False, '仿真环境导航常驻运行，不支持停止/重启'
         if action == 'status':
             state = unit_state(unit)
             if state == 'active':
@@ -641,6 +685,9 @@ class RobotAppServiceNode(Node):
         action = 'start' if parts[1].lower() == 'on' else 'stop'
         results = []
         for unit in config.SERVICE_UNITS:
+            if config.SIM_MODE and unit == config.UNIT_EGO_PLANNER:
+                results.append('%s:已跳过(仿真导航常驻)' % unit)
+                continue
             if unit == config.UNIT_EGO_PLANNER and not self.telemetry.is_disarmed():
                 results.append('%s:已跳过(仅允许disarm状态启停)' % unit)
                 continue
@@ -680,9 +727,11 @@ class RobotAppServiceNode(Node):
         elif action == 'resume':
             result = self.instant.process('CONTINUE', action_id='mission_resume')
         elif action == 'stop':
+            self.goal_executor.set_stop_action(True)
             aborted = self.cruise.stop()
-            result = {'accepted': aborted is not None,
-                      'reason': '已停止' if aborted is not None else '无在执行任务'}
+            result = {'accepted': aborted is not None or self._manual_goto_active,
+                      'reason': '已停止' if (aborted is not None or self._manual_goto_active)
+                      else '无在执行任务'}
         else:
             return False, '未知 MISSION 指令: ' + action
         return result['accepted'], result['reason']
@@ -701,7 +750,7 @@ class RobotAppServiceNode(Node):
             return False, '任务执行中，暂不接受指点飞行'
         if self.mapping.is_running():
             return False, '建图任务执行中，暂不接受指点飞行'
-        if unit_state(config.UNIT_EGO_PLANNER) != 'active':
+        if not config.SIM_MODE and unit_state(config.UNIT_EGO_PLANNER) != 'active':
             return False, '导航服务未启动，请先在未解锁(disarm)状态下启动导航'
         payload = raw.split(':', 2)[2] if raw.count(':') >= 2 else ''
         try:
@@ -712,19 +761,44 @@ class RobotAppServiceNode(Node):
             return False, 'GOTO 参数应为 x,y,z[,d]'
         pos = {'x': coords[0], 'y': coords[1], 'z': abs(coords[2]),
                'd': coords[3] if len(coords) > 3 else 0.0}
-        threading.Thread(target=self._run_manual_goto, args=(pos,), daemon=True).start()
-        return True, '指点飞行已受理：({:.1f}, {:.1f}, {:.1f})'.format(
-            pos['x'], pos['y'], pos['z'])
+        # 单目标互斥：新目标发送后取消旧目标（置停止标志让旧线程退出），
+        # 等待旧线程完全退出后再启动新目标，保证同一时间只有一个目标点
+        with self._goto_req_lock:
+            with self._manual_goto_lock:
+                old = self._manual_goto_thread if self._manual_goto_active else None
+                self.goal_executor.set_stop_action(True)
+            if old is not None and old is not threading.current_thread():
+                old.join(timeout=3.0)
+                if old.is_alive():
+                    return False, '上一个指点目标正在取消，请稍后重试'
+            with self._manual_goto_lock:
+                self._manual_goto_seq += 1
+                seq = self._manual_goto_seq
+                self._manual_goto_active = True
+                self.goal_executor.set_stop_action(False)
+                t = threading.Thread(target=self._run_manual_goto,
+                                     args=(pos, seq), daemon=True)
+                self._manual_goto_thread = t
+                t.start()
+        cancelled = '（已取消旧目标）' if old is not None else ''
+        return True, '指点飞行已受理{cancelled}：({:.1f}, {:.1f}, {:.1f}, {:.0f}°)'.format(
+            pos['x'], pos['y'], pos['z'], math.degrees(pos['d']), cancelled=cancelled)
 
-    def _run_manual_goto(self, pos):
+    def _run_manual_goto(self, pos, seq=None):
         """指点飞行执行体（任务线程）：复用已在 disarm 状态下启动的 ego_planner。"""
         task_id = 'manual_goto'
         log = self.get_logger()
+
+        def _stale():
+            return seq is not None and seq != self._manual_goto_seq
+
         try:
             self.fc.engage_position_mode()
             self.goal_executor.set_stop_action(False)
             result = self.goal_executor.walk_to_pos_3d(pos, task_id=task_id)
-            if result.get('success', False):
+            if _stale():
+                log.info('指点目标已被新目标取消: ({x}, {y}, {z})'.format(**pos))
+            elif result.get('success', False):
                 self.events.publish(task_id, TaskEvent.COMPLETED, progress=100,
                                     message='指点飞行已到达目标点')
                 log.info('指点飞行已到达: ({x}, {y}, {z})'.format(**pos))
@@ -734,12 +808,18 @@ class RobotAppServiceNode(Node):
                                     message='指点飞行失败: ' + msg)
                 log.warning('指点飞行失败: ' + msg)
         except Exception as exc:
-            log.error('指点飞行执行异常: ' + str(exc))
-            self.events.publish(task_id, TaskEvent.ABORTED,
-                                message='指点飞行异常: ' + str(exc))
+            if not _stale():
+                log.error('指点飞行执行异常: ' + str(exc))
+                self.events.publish(task_id, TaskEvent.ABORTED,
+                                    message='指点飞行异常: ' + str(exc))
         finally:
             # 只交回控制权，不停止 ego_planner（导航服务由遥测栏在 disarm 状态下手动启停）
             self.fc.publish_stop_planning()
+            with self._manual_goto_lock:
+                if seq is None or seq == self._manual_goto_seq:
+                    self._manual_goto_active = False
+                    if self._manual_goto_thread is threading.current_thread():
+                        self._manual_goto_thread = None
 
     def _handle_flight(self, parts):
         if len(parts) < 2:
@@ -1035,6 +1115,7 @@ class RobotAppServiceNode(Node):
 
     def _handle_estop(self):
         self.uav_command_pub.publish(String(data='ESTOP'))
+        self.goal_executor.set_stop_action(True)
         self.cruise.stop()
         self.mapping.stop(save=False)
         self.fc.publish_stop_planning()
@@ -1175,10 +1256,60 @@ class RobotAppServiceNode(Node):
         except Exception as e:
             self.get_logger().error(f'启动发布点云失败: {e}')
 
+    # ------------------------------------------------------------ 初始定位
+    def _handle_pose(self, parts, raw):
+        """POSE:INIT:x,y,z,yaw：向 /initialpose 发布初始位姿（lidar_localization 地图匹配）。
+
+        x/y/z 为 ENU 米，yaw 为偏航角（度）；消息 geometry_msgs/PoseWithCovarianceStamped，
+        frame_id=map，z 固定 0（与 initial_pose_manager 一致）。"""
+        action = parts[1].upper() if len(parts) > 1 else ''
+        if action != 'INIT':
+            return False, '未知 POSE 指令: ' + action
+        if self.initialpose_pub is None:
+            return False, 'geometry_msgs 不可用，无法发布 /initialpose'
+        payload = raw.split(':', 2)[2] if raw.count(':') >= 2 else ''
+        try:
+            vals = [float(v.strip()) for v in payload.split(',') if v.strip()]
+        except ValueError:
+            return False, 'POSE:INIT 参数应为 x,y,z,yaw 逗号分隔数值'
+        if len(vals) < 2:
+            return False, 'POSE:INIT 参数应为 x,y,z,yaw'
+        x, y = vals[0], vals[1]
+        yaw_deg = vals[3] if len(vals) > 3 else 0.0
+        yaw = math.radians(yaw_deg)
+        msg = PoseWithCovarianceStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'map'
+        msg.pose.pose.position.x = x
+        msg.pose.pose.position.y = y
+        msg.pose.pose.position.z = 0.0
+        msg.pose.pose.orientation.x = 0.0
+        msg.pose.pose.orientation.y = 0.0
+        msg.pose.pose.orientation.z = math.sin(yaw / 2.0)
+        msg.pose.pose.orientation.w = math.cos(yaw / 2.0)
+        msg.pose.covariance = [
+            0.25, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.25, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.25, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.25, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.25, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.25,
+        ]
+        self.initialpose_pub.publish(msg)
+        self.get_logger().info(
+            f'已发布初始定位 /initialpose: x={x:.2f}, y={y:.2f}, yaw={yaw_deg:.1f}° (frame=map)')
+        return True, f'已发送初始定位 ({x:.2f}, {y:.2f}, {yaw_deg:.0f}°)'
+
     def publish_service_state(self):
         items = []
         for unit in config.SERVICE_UNITS:
-            items.append('%s=%d' % (unit, state_code(unit)))
+            if config.SIM_MODE and unit == config.UNIT_EGO_PLANNER:
+                code = 1  # 仿真导航常驻运行
+            else:
+                code = state_code(unit)
+            items.append('%s=%d' % (unit, code))
+        if config.SIM_MODE:
+            items.append('sim=1')
         self.state_pub.publish(String(data=';'.join(items)))
 
 

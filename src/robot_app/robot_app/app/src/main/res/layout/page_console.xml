@@ -1004,6 +1004,63 @@
                     android:textSize="12sp" />
 
             </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="24dp"
+                    android:layout_height="wrap_content"
+                    android:text="偏航"
+                    android:textColor="#D0E3FF"
+                    android:textSize="12sp" />
+                <TextView
+                    android:id="@+id/btn_nav_yaw_dec"
+                    android:layout_width="36dp"
+                    android:layout_height="28dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/bg_stepper"
+                    android:gravity="center"
+                    android:text="-"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <EditText
+                    android:id="@+id/et_nav_yaw"
+                    android:layout_width="56dp"
+                    android:layout_height="28dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/bg_stepper"
+                    android:gravity="center"
+                    android:inputType="numberDecimal|numberSigned"
+                    android:singleLine="true"
+                    android:text="0"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btn_nav_yaw_inc"
+                    android:layout_width="36dp"
+                    android:layout_height="28dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/bg_stepper"
+                    android:gravity="center"
+                    android:text="+"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:text="°"
+                    android:textColor="#98A2B3"
+                    android:textSize="12sp" />
+            </LinearLayout>
                 </LinearLayout>
 
                 <LinearLayout
@@ -1015,9 +1072,20 @@
                     android:orientation="vertical">
 
                     <TextView
+                        android:id="@+id/btn_aircraft_locate"
+                        android:layout_width="match_parent"
+                        android:layout_height="28dp"
+                        android:background="@drawable/bg_btn_dark"
+                        android:gravity="center"
+                        android:text="飞机定位"
+                        android:textColor="#FFFFFF"
+                        android:textSize="12sp" />
+
+                    <TextView
                         android:id="@+id/btn_add_wp"
                         android:layout_width="match_parent"
                         android:layout_height="28dp"
+                        android:layout_marginTop="8dp"
                         android:background="@drawable/bg_btn_primary"
                         android:gravity="center"
                         android:text="添加航点"

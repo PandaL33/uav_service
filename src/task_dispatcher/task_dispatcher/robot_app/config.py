@@ -12,6 +12,9 @@ UNIT_AGENT = 'microxrce-agent'    # PX4 uXRCE-DDS 代理：实时位置与航向
 UNIT_EGO_PLANNER = 'ego_planner'  # 导航服务：ego_planner 规划与轨迹
 UNIT_BUILD_MAP = 'build_map_drone'  # 采集服务：点云采集与落盘
 SERVICE_UNITS = [UNIT_CAM, UNIT_AGENT, UNIT_EGO_PLANNER, UNIT_BUILD_MAP]
+# 仿真环境标记：仿真下 ego_planner 由 demo launch 常驻启动，不会关闭；
+# 状态上报固定为运行中并附带 sim=1，禁止启停，指点飞行/任务直接复用
+SIM_MODE = False
 
 # ---------------- 路径 ----------------
 # 机载点云地图（fast_lio/build_map_drone 落盘产物）
@@ -35,7 +38,7 @@ TASKS_DATA_DIR = '/home/cat/robot_app_data'
 # ---------------- 返航预设点（App「已标注航点」下拉数据源） ----------------
 # ENU 米坐标，z 为高度；App 通过 WAYPT:PRESETS 指令获取本列表
 RTL_PRESET_POINTS = [
-    {'name': '停机坪', 'x': 0.0, 'y': 0.0, 'z': 1.0},
+    {'name': '停机坪', 'x': 0.0, 'y': 0.0, 'z': 1.0, 'yaw': 0.0},
 ]
 
 # ---------------- 航点执行参数 ----------------

@@ -80,6 +80,7 @@ public class FlyMapView extends View {
     private float tempX;
     private float tempY;
     private float tempHeight = 3f;
+    private float tempYaw = 0f;
     private OnPointPickListener pickListener;
 
     public FlyMapView(Context context) {
@@ -144,16 +145,17 @@ public class FlyMapView extends View {
     private final List<float[]> extraWp = new ArrayList<>();
     private final List<String> extraWpName = new ArrayList<>();
 
-    /** 设置返航预设点（机载下发，ENU 米坐标） */
+    /** 设置返航预设点（机载下发，ENU 米坐标；第 4 项为偏航角，单位度） */
     public void setPresetPoints(float[][] ptsMeters, String[] names) {
         presetWp.clear();
         presetName.clear();
         if (ptsMeters != null) {
             for (int i = 0; i < ptsMeters.length; i++) {
                 float z = ptsMeters[i].length > 2 ? ptsMeters[i][2] : 0f;
+                float yaw = ptsMeters[i].length > 3 ? ptsMeters[i][3] : 0f;
                 presetWp.add(new float[]{
                         clamp01(0.5f + ptsMeters[i][0] / (2f * RobotConfig.MAP_RANGE_M)),
-                        clamp01(0.5f + ptsMeters[i][1] / (2f * RobotConfig.MAP_RANGE_M)), z});
+                        clamp01(0.5f + ptsMeters[i][1] / (2f * RobotConfig.MAP_RANGE_M)), z, yaw});
                 presetName.add(names != null && i < names.length && names[i] != null ? names[i] : "P-" + (i + 1));
             }
         }
@@ -192,8 +194,12 @@ public class FlyMapView extends View {
     }
 
     public String addWaypoint(float nx, float ny, float z) {
+        return addWaypoint(nx, ny, z, 0f);
+    }
+
+    public String addWaypoint(float nx, float ny, float z, float yawDeg) {
         String name = "A" + (extraWp.size() + 1) + " 临时";
-        extraWp.add(new float[]{nx, ny, z});
+        extraWp.add(new float[]{nx, ny, z, yawDeg});
         extraWpName.add(name);
         invalidate();
         return name;
@@ -233,6 +239,15 @@ public class FlyMapView extends View {
         return wp.length > 2 ? wp[2] : 0f;
     }
 
+    /** 航点偏航角（度，ENU：0°=+X 东，逆时针为正） */
+    public float waypointYaw(int index) {
+        int n = presetWp.size() + extraWp.size();
+        if (index < 0 || index >= n) return 0f;
+        float[] wp = index >= presetWp.size()
+                ? extraWp.get(index - presetWp.size()) : presetWp.get(index);
+        return wp.length > 3 ? wp[3] : 0f;
+    }
+
     public String layerName() {
         if (layer == LAYER_SATELLITE) return "卫星影像";
         if (layer == LAYER_FLOOR) return "楼层平面图";
@@ -254,10 +269,15 @@ public class FlyMapView extends View {
     }
 
     public void setTempPoint(float x, float y, float height) {
+        setTempPoint(x, y, height, 0f);
+    }
+
+    public void setTempPoint(float x, float y, float height, float yawDeg) {
         hasTemp = true;
         tempX = clamp01(x);
         tempY = clamp01(y);
         tempHeight = height;
+        tempYaw = yawDeg;
         invalidate();
     }
 
@@ -621,19 +641,30 @@ public class FlyMapView extends View {
     private void drawTemp(Canvas c, int w, int h) {
         float x = tempX * w;
         float y = tempY * h;
+        // 临时目标点：按偏航角旋转的橙色箭头（ENU 0°=+X 东，屏幕 x 右 y 下）
+        c.save();
+        c.rotate(tempYaw + 90f, x, y);
+        Path arrow = new Path();
+        arrow.moveTo(x, y - dp(14));
+        arrow.lineTo(x - dp(10.5f), y + dp(11));
+        arrow.lineTo(x, y + dp(5));
+        arrow.lineTo(x + dp(10.5f), y + dp(11));
+        arrow.close();
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0x42F79009);
         c.drawCircle(x, y, dp(19.5f), paint);
         paint.setColor(0xFFF79009);
-        c.drawCircle(x, y, dp(10.5f), paint);
+        c.drawPath(arrow, paint);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(3));
+        paint.setStrokeWidth(dp(2.5f));
         paint.setColor(Color.WHITE);
-        c.drawCircle(x, y, dp(10.5f), paint);
+        c.drawPath(arrow, paint);
+        c.restore();
         text.setColor(0xFFFDB022);
         text.setTextSize(dp(15));
         text.setFakeBoldText(true);
-        c.drawText(String.format(java.util.Locale.US, "临时点 %.1fm", tempHeight), x + dp(18), y + dp(6), text);
+        c.drawText(String.format(java.util.Locale.US, "临时点 %.1fm %.0f°", tempHeight, tempYaw),
+                x + dp(18), y + dp(6), text);
         text.setFakeBoldText(false);
     }
 }

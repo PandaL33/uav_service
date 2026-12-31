@@ -61,6 +61,7 @@ public class PointCloudMapView extends View {
     private OnPointPickListener pickListener;
     private boolean hasTemp;
     private float tempNX, tempNY, tempH;
+    private float tempYaw;
     private float deviceMarkX = 0.5f, deviceMarkY = 0.5f, deviceHeading;
     private float deviceWx, deviceWy, deviceZ;
     private boolean deviceMeters;
@@ -401,11 +402,16 @@ public class PointCloudMapView extends View {
         pickListener = l;
     }
 
-    /** 渲染绿色临时航点标记（nx/ny 归一化，h 米）。 */
+    /** 渲染绿色临时航点标记（nx/ny 归一化，h 米，yawDeg 偏航角 ENU 度）。 */
     public void setTempPoint(float nx, float ny, float h) {
+        setTempPoint(nx, ny, h, 0f);
+    }
+
+    public void setTempPoint(float nx, float ny, float h, float yawDeg) {
         tempNX = nx;
         tempNY = ny;
         tempH = h;
+        tempYaw = yawDeg;
         hasTemp = true;
         invalidate();
     }
@@ -982,7 +988,7 @@ public class PointCloudMapView extends View {
         }
     }
 
-    /** 绿色临时航点标记：大圆点 + 白描边，随三维视角实时跟随。 */
+    /** 绿色临时航点标记：按偏航角旋转的箭头 + 白描边，随三维视角实时跟随。 */
     private void drawTempMark(Canvas canvas) {
         if (!hasTemp || pointCount <= 0) return;
         float d = getResources().getDisplayMetrics().density;
@@ -998,17 +1004,27 @@ public class PointCloudMapView extends View {
             mark.setColor(0xAA22C55E);
             canvas.drawLine(sx, gy, sx, sy, mark);
         }
+        // 箭头指向偏航方向（ENU 度，与已标注航点一致）
+        canvas.save();
+        canvas.rotate(waypointScreenRotation(wx, wy, tempH, tempYaw), sx, sy);
+        wpPath.reset();
+        wpPath.moveTo(sx, sy - 13f * d);
+        wpPath.lineTo(sx - 10f * d, sy + 10f * d);
+        wpPath.lineTo(sx, sy + 4f * d);
+        wpPath.lineTo(sx + 10f * d, sy + 10f * d);
+        wpPath.close();
         mark.setStyle(Paint.Style.FILL);
         mark.setColor(0xFF22C55E);
-        canvas.drawCircle(sx, sy, 9f * d, mark);
+        canvas.drawPath(wpPath, mark);
         mark.setStyle(Paint.Style.STROKE);
         mark.setStrokeWidth(2.5f * d);
         mark.setColor(0xFFFFFFFF);
-        canvas.drawCircle(sx, sy, 9f * d, mark);
+        canvas.drawPath(wpPath, mark);
+        canvas.restore();
         mark.setStyle(Paint.Style.FILL);
         if (!compact) {
             markText.setTextSize(14f * d);
-            canvas.drawText(String.format(java.util.Locale.US, "临时点 %.1fm", tempH),
+            canvas.drawText(String.format(java.util.Locale.US, "临时点 %.1fm %.0f°", tempH, tempYaw),
                     sx + 12f * d, sy - 10f * d, markText);
         }
     }
