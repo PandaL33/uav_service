@@ -27,8 +27,8 @@ PCD_FILE_PATH = f"{os.path.expanduser('~')}/slam_data/pcd/test.pcd"
 PCD_FILE_COMPRESS_PATH = f"{os.path.expanduser('~')}/slam_data/pcd/test_compress.pcd"
 
 AUTH_CONFIG = {
-    'USERNAME': 'robot-manage',
-    'PASSWORD': 'Ropeok@jf123',
+    'USERNAME': 'portal',
+    'PASSWORD': '123456',
     'TOKEN_ENDPOINT': '/file/provider/v1/file/getUploadTaskToken' # 避免在函数内拼接查询参数
 }
 

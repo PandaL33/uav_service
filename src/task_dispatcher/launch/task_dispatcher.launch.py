@@ -93,7 +93,7 @@ def generate_launch_description():
                 'mqtt_response_topic': mqtt_response_topic,
                 'mqtt_client_id': mqtt_client_id,
                 'robot_sn': robot_sn,
-                'server_url': server_url,
+                'server_url': server_url
             }
         ]
     )
@@ -108,47 +108,47 @@ def generate_launch_description():
         # 声明启动参数（占位默认；真值放 endpoint.local.json，见文件头注释）
         DeclareLaunchArgument(
             'mqtt_broker',
-            default_value=_default('mqtt_broker', 'test'),
+            default_value='112.48.30.69',
             description='MQTT代理服务器地址'
         ),
         DeclareLaunchArgument(
             'mqtt_port',
-            default_value=_default('mqtt_port', '10883'),
+            default_value='10883',
             description='MQTT代理服务器端口'
         ),
         DeclareLaunchArgument(
             'mqtt_username',
-            default_value=_default('mqtt_username', 'ropeok'),
+            default_value='ropeok',
             description='MQTT用户名'
         ),
         DeclareLaunchArgument(
             'mqtt_password',
-            default_value=_default('mqtt_password', 'test'),
+            default_value='Ropeok@123',
             description='MQTT密码'
         ),
         DeclareLaunchArgument(
             'mqtt_topic',
-            default_value=_default('mqtt_topic', '/UAV/UAV00002/dn'),
+            default_value='/UAV/UAV00001/dn',
             description='MQTT订阅主题'
         ),
         DeclareLaunchArgument(
             'mqtt_response_topic',
-            default_value=_default('mqtt_response_topic', '/robot/up'),
+            default_value='/robot/up',
             description='MQTT响应主题'
         ),
         DeclareLaunchArgument(
             'mqtt_client_id',
-            default_value=_default('mqtt_client_id', 'task_dispatcher_002_server'),
+            default_value='task_dispatcher_86_server',
             description='MQTT客户端ID'
         ),
         DeclareLaunchArgument(
             'robot_sn',
-            default_value=_default('robot_sn', 'UAV00002'),
+            default_value='UAV00001',
             description='机器人序列号'
         ),
         DeclareLaunchArgument(
             'server_url',
-            default_value=_default('server_url', 'https://test.com:81'),
+            default_value='https://112.48.30.69:19000',
             description='服务器URL地址'
         ),
         DeclareLaunchArgument(
@@ -156,7 +156,7 @@ def generate_launch_description():
             default_value='1.1',
             description='版本号'
         ),
-
+        
         # 添加节点
         task_dispatcher_node,
         launch_rosbridge
