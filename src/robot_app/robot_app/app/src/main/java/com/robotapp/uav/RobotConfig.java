@@ -128,7 +128,7 @@ public final class RobotConfig {
     /* ---------------- 控制参数 ---------------- */
     public static float TAKEOFF_HEIGHT_M = 1.0f;
     /** 现场建任务新航点默认高度（米） */
-    public static float DEFAULT_TASK_HEIGHT_M = 3.0f;
+    public static float DEFAULT_TASK_HEIGHT_M = 2.0f;
     /** 指点飞行高度范围（米），与原型一致 */
     public static int NAV_HEIGHT_MIN = 0;
     public static int NAV_HEIGHT_MAX = 200;

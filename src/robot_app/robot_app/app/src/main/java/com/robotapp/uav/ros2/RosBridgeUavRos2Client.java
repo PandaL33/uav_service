@@ -104,6 +104,10 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
     private volatile float pclX = Float.NaN;
     private volatile float pclY = Float.NaN;
     private volatile float pclZ = Float.NaN;
+    private volatile long pclLastMs;
+    // 服务状态：建图服务运行/启动中时定位源直接用 /lio/odom，不用残留 /pcl_pose
+    private volatile int buildMapServiceCode;
+    private volatile int egoServiceCode;
     // /lio/odom 兜底位姿（与实时点云同 world 帧，建图模式没有 /pcl_pose 时使用）
     private volatile float lioX = Float.NaN;
     private volatile float lioY = Float.NaN;
@@ -523,6 +527,7 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
             pclX = (float) o.optDouble("x", Float.NaN);
             pclY = (float) o.optDouble("y", Float.NaN);
             pclZ = (float) o.optDouble("z", Float.NaN);
+            pclLastMs = System.currentTimeMillis();
             logTopic(RobotConfig.TOPIC_PCL_POSE,
                     String.format(Locale.US, "x=%.2f y=%.2f z=%.2f", pclX, pclY, pclZ));
             publishTelemetry();
@@ -920,18 +925,22 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
     private void publishTelemetry() {
         long now = System.currentTimeMillis();
         lastTelemetryMs = now;
-        // 优先使用 /pcl_pose 定位数据（与机载 uav_service 一致）；
-        // 建图模式未启动定位服务时用 Super-LIO /lio/odom（与实时点云同 world 帧）兜底，
-        // 最后才回退 PX4 本地位置（不同坐标帧，仅用于非点云显示）
+        // 定位源按服务模式选择：建图模式（build_map_drone 运行/启动中）直接读 /lio/odom；
+        // 导航模式优先新鲜 /pcl_pose，避免残留旧 pcl_pose 造成 0,0 或定位冻结；
+        // 均不可用时回退 PX4 本地位置（不同坐标帧，仅用于非点云显示）
+        boolean buildMapMode = buildMapServiceCode == 1 || buildMapServiceCode == 2;
+        boolean hasPcl = !Float.isNaN(pclX) && !Float.isNaN(pclY)
+                && (now - pclLastMs < 3000);
         boolean hasLio = !Float.isNaN(lioX) && !Float.isNaN(lioY)
                 && (now - lioLastMs < 3000);
-        boolean hasPcl = !Float.isNaN(pclX) && !Float.isNaN(pclY);
+        boolean usePcl = !buildMapMode && hasPcl;
+        boolean useLio = buildMapMode ? hasLio : (!usePcl && hasLio);
         float posX, posY, hdg;
-        if (hasPcl) {
+        if (usePcl) {
             posX = pclX;
             posY = pclY;
             hdg = resolveHeading();
-        } else if (hasLio) {
+        } else if (useLio) {
             posX = lioX;
             posY = lioY;
             hdg = !Float.isNaN(lioYawDeg) ? lioYawDeg : resolveHeading();
@@ -941,14 +950,14 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
             hdg = resolveHeading();
         }
         // 点云地图标记专用：仅定位同帧有效时提供米制坐标（不回退 PX4 本地坐标）
-        boolean hasPointPos = hasPcl || hasLio;
+        boolean hasPointPos = usePcl || useLio;
         telemetry.posX = hasPointPos ? posX : Float.NaN;
         telemetry.posY = hasPointPos ? posY : Float.NaN;
-        telemetry.posSource = hasPcl ? 1 : (hasLio ? 2 : 3);
-        // 高度数据源优先级：/pcl_pose > /lio/odom > PX4 NED 转换高度（-localZ）
-        if (hasPcl && !Float.isNaN(pclZ)) {
+        telemetry.posSource = usePcl ? 1 : (useLio ? 2 : 3);
+        // 高度数据源：建图模式 /lio/odom；导航模式新鲜 /pcl_pose；回退 PX4 NED
+        if (usePcl && !Float.isNaN(pclZ)) {
             telemetry.altitude = pclZ;
-        } else if (hasLio && !Float.isNaN(lioZ)) {
+        } else if (useLio && !Float.isNaN(lioZ)) {
             telemetry.altitude = lioZ;
         } else {
             telemetry.altitude = -localZ;
@@ -995,6 +1004,13 @@ public class RosBridgeUavRos2Client implements UavRos2Client {
                 state = "1".equals(kv[1].trim()) ? 1 : 0;
             }
             final int stateCode = state;
+            if ("build_map_drone".equals(unit)) {
+                buildMapServiceCode = stateCode;
+                publishTelemetry();
+            } else if ("ego_planner".equals(unit)) {
+                egoServiceCode = stateCode;
+                publishTelemetry();
+            }
             main.post(() -> {
                 Listener current = listener;
                 if (current != null) current.onServiceState(unit, stateCode);

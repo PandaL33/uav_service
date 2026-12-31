@@ -6,7 +6,7 @@
   上报 STARTED → 切位置模式 → 启动 ego_planner.service（已运行则复用，仅允许 disarm 状态启动）→
   逐航点执行（/goal_pose_3d，含 HOVER 暂停停靠、不可达降级）→
   完成后原点降落（/goal_pose_3d 发布原点目标，等待 SZD 慢降 + comms 落地监护上锁）→
-  上报 COMPLETED（导航服务保持运行，由遥测栏在 disarm 状态手动启停）
+  地面加锁时保存点云并退出导航；空中终止/换任务则保持导航运行、不保存点云
 
 失效降级（对齐编排侧规则）：
 - 同一航点不可达重试 >= WAYPOINT_MAX_RETRY → 跳过该航点，consec += 1
@@ -349,12 +349,22 @@ class CruiseManager:
                     message=f'已完成第{idx + 1}/{total}个航点')
                 logger.info(f'任务{task_id} 完成【第{idx + 1}/{total}个航点】')
 
-            # 全部航点完成 → 原生降落收尾
-            self._land_after_task(task_id)
-            logger.info(f'执行巡航任务task_id={task_id}, 任务已完成')
+            # 全部航点完成 → 原生降落收尾；只有落地并上锁后才保存点云并退出导航。
+            # 空中被终止/换任务时保持导航运行、不保存（保存会清空 Super-LIO 实时地图，
+            # 使定位失效，导致后续换任务或返航不可用）。
+            landed = self._land_after_task(task_id)
+            if not landed:
+                logger.info(f'任务{task_id}空中结束，保持导航运行、不保存点云，等待后续任务或返航')
+                return
+            if not self.telemetry.is_disarmed():
+                logger.warning(f'任务{task_id}结束但未在地面加锁，保持导航运行、不保存点云')
+                self.events.publish(task_id, TaskEvent.COMPLETED, progress=100,
+                                    message='任务已完成（未在地面加锁，点云未保存，导航保持运行）')
+                return
+            logger.info(f'执行巡航任务task_id={task_id}, 任务已完成并落地加锁')
 
-            # 任务结束归档点云：/map_save 落盘后复制到 data/pcd/{yyyy-MM}/{yyyy-MM-dd}/
-            # 只复制不启停 build_map_drone；失败不改变任务状态，仅随事件回传原因
+            # 地面加锁后才归档点云：/map_save 会清空 Super-LIO 实时配准地图并使定位失效，
+            # 这是设计行为；保存归档后随即退出导航服务，需要导航时重新启动
             cloud_path, cloud_msg = self.pcd_archiver.save_and_archive(task_id)
             if cloud_path:
                 self.events.publish(task_id, TaskEvent.COMPLETED, progress=100,
@@ -364,22 +374,49 @@ class CruiseManager:
                 self.events.publish(task_id, TaskEvent.COMPLETED, progress=100,
                                     message=f'任务已完成（{cloud_msg}）',
                                     cloudError=cloud_msg)
+            # 任务完成并已上锁后关闭导航服务，避免任务结束后仍显示/占用导航服务
+            self._stop_ego_after_task()
 
         except Exception as e:
             logger.exception(f'下发巡航任务到无人机时出错: {str(e)}')
             self.events.publish(task_id, TaskEvent.ABORTED, message=str(e))
         finally:
-            # 导航服务（ego_planner）不随任务结束自动停止，由遥测栏在 disarm 状态手动启停
             # 仅当仍是本任务时才清状态，避免误清新任务的执行态
+            owns_task = False
             with self._lock:
                 if self.current_task_id == task_id:
+                    owns_task = True
                     self.is_executing = False
                     self.current_task_id = None
                     self.task_paused = False
+            # 地面加锁结束（起飞前取消/异常）时关闭导航；空中结束保持导航运行
+            if owns_task and self.telemetry.is_disarmed():
+                self._stop_ego_after_task()
 
     # ------------------------------------------------------------ 收尾
-    def _land_after_task(self, task_id: str):
-        """任务完成降落（对齐 task_dispatcher exec_land_command）。
+    def _stop_ego_after_task(self):
+        """任务完成上锁后关闭导航服务；失败只记日志，不影响任务完成状态。"""
+        try:
+            if not self.telemetry.is_disarmed():
+                logger.warning('任务结束但无人机未上锁，跳过关闭导航服务')
+                return
+            if unit_state(UNIT_EGO_PLANNER) != 'active':
+                return
+            rc = subprocess.run(['sudo', 'systemctl', 'stop', UNIT_EGO_PLANNER],
+                                timeout=20).returncode
+            if rc == 0:
+                logger.info('任务结束已关闭导航服务 ego_planner')
+            else:
+                logger.warning(f'任务结束关闭导航服务失败（systemctl exit={rc}）')
+        except Exception as e:
+            logger.warning(f'任务结束关闭导航服务异常: {e}')
+        try:
+            self.node.publish_service_state()
+        except Exception:
+            pass
+
+    def _land_after_task(self, task_id: str) -> bool:
+        """任务完成降落并等待上锁；返回 True 表示已落地加锁，False 表示空中被终止。
 
         持续向 /goal_pose_3d 发布 map 原点 (0,0,0) 目标，由 ego_planner/traj_server
         收敛到原点并触发 SZD 慢速定点降落，等待 comms 完成触地监护与上锁。
@@ -391,17 +428,18 @@ class CruiseManager:
             if self.telemetry.is_disarmed():
                 logger.info('检测到已停桨，任务收尾降落完成并已上锁')
                 self.events.publish(task_id, TaskEvent.LANDED, message='已降落上锁')
-                return
+                return True
             # 与停止置位互斥，避免停止瞬间再补发原点目标导致 comms 重新接受目标
             if not self.executor.publish_goal_if_running(
                     self.fc.make_goal_pose(0.0, 0.0, 0.0, 0.0)):
-                logger.info('降落收尾收到停止指令，停止发布原点目标')
-                return
+                logger.info('降落收尾收到停止指令，保持导航运行并停止发布原点目标')
+                return False
             now = time.time()
             if now - last_log_t >= 5.0:
                 last_log_t = now
                 logger.info(f'等待原点慢速降落与上锁，当前位置: {self.telemetry.get_position()}')
             time.sleep(0.5)
+        return False
 
     def _abort_and_return_home(self, task_id: str):
         """任务失败收尾：终止自身后，已起飞则触发直线返航，未起飞直接结束。"""
@@ -412,6 +450,9 @@ class CruiseManager:
         self.executor.set_stop_action(True)
         if not was_airborne:
             logger.info('未起飞，失败收尾结束（不返航）')
+            # 地面加锁时退出导航；空中失败/终止保持导航运行，便于换任务或返航
+            if self.telemetry.is_disarmed():
+                self._stop_ego_after_task()
             return
         if self.instant is not None:
             # 自身已置为非执行态，即时指令可接管；返航结果由即时指令上报
@@ -558,40 +599,65 @@ class CruiseManager:
         return None
 
     def _start_ego_planner_service(self, task_id: str) -> bool:
-        """启动 ego_planner：Popen 轮询，每秒发布一次启动中进度事件。
+        """启动 ego_planner 并等待话题/定位真正就绪，期间每秒上报启动进度。
 
         返回 False 表示启动期间任务被终止/替换；超时或 systemctl 失败抛异常。
         """
         logger.info('检查ego_planner.service服务...')
-        if unit_state(UNIT_EGO_PLANNER) == 'active':
-            logger.info('ego_planner.service 已运行，直接复用')
-            self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
-                                message='导航服务已运行，开始前往航点')
-            return True
-        if not self.telemetry.is_disarmed():
-            raise RuntimeError('仅允许在未解锁(disarm)状态下启动导航服务，请先上锁后再执行任务')
         start_t = time.monotonic()
         last_report = -1
-        proc = subprocess.Popen(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER])
-        while proc.poll() is None:
+        last_reason = ''
+        need_start = unit_state(UNIT_EGO_PLANNER) != 'active'
+        if need_start:
+            # 仅首次启动需要地面加锁；导航已在运行时允许空中直接复用，便于换任务/返航
+            if not self.telemetry.is_disarmed():
+                raise RuntimeError('仅允许在未解锁(disarm)状态下启动导航服务，请先上锁后再执行任务')
+            proc = subprocess.Popen(['sudo', 'systemctl', 'start', UNIT_EGO_PLANNER])
+            while proc.poll() is None:
+                if self._stop_requested or not self.is_executing \
+                        or self.current_task_id != task_id:
+                    logger.info(f'任务{task_id}在启动导航服务阶段被终止，停止等待')
+                    return False
+                elapsed = int(time.monotonic() - start_t)
+                if elapsed > 260:
+                    proc.kill()
+                    raise RuntimeError('启动导航服务 ego_planner 超时（260s）')
+                if elapsed != last_report:
+                    last_report = elapsed
+                    self.events.publish(
+                        task_id, TaskEvent.IN_PROGRESS, progress=0,
+                        message=f'正在启动导航服务 ego_planner… 已等待 {elapsed}s')
+                time.sleep(0.2)
+            rc = proc.returncode
+            if rc != 0:
+                raise RuntimeError(f'启动导航服务 ego_planner 失败（systemctl exit={rc}）')
+            logger.info(f'启动ego_planner.service服务操作完成，耗时 {time.monotonic() - start_t:.1f}s')
+        # systemd active 不代表规划器/定位可用：等待轨迹发布者、目标订阅者与定位话题就绪
+        while True:
             if self._stop_requested or not self.is_executing \
                     or self.current_task_id != task_id:
-                logger.info(f'任务{task_id}在启动导航服务阶段被终止，停止等待')
+                logger.info(f'任务{task_id}在等待导航就绪阶段被终止，停止等待')
                 return False
+            reason = self.node.ego_planner_not_ready_reason()
+            if not reason:
+                break
             elapsed = int(time.monotonic() - start_t)
             if elapsed > 260:
-                proc.kill()
-                raise RuntimeError('启动导航服务 ego_planner 超时（260s）')
-            if elapsed != last_report:
+                raise RuntimeError(f'导航服务未就绪（260s）：{reason}')
+            if elapsed != last_report or reason != last_reason:
                 last_report = elapsed
+                last_reason = reason
+                suffix = '' if reason == '服务未启动' else f'（{reason}）'
                 self.events.publish(
                     task_id, TaskEvent.IN_PROGRESS, progress=0,
-                    message=f'正在启动导航服务 ego_planner… 已等待 {elapsed}s')
-            time.sleep(0.2)
-        rc = proc.returncode
-        if rc != 0:
-            raise RuntimeError(f'启动导航服务 ego_planner 失败（systemctl exit={rc}）')
-        logger.info(f'启动ego_planner.service服务操作完成，耗时 {time.monotonic() - start_t:.1f}s')
+                    message=f'正在启动导航服务 ego_planner… 已等待 {elapsed}s{suffix}')
+            time.sleep(0.3)
+        if need_start:
+            logger.info(f'导航服务已就绪，耗时 {time.monotonic() - start_t:.1f}s')
+        else:
+            logger.info('ego_planner.service 已运行且话题/定位就绪，直接复用')
+            self.events.publish(task_id, TaskEvent.IN_PROGRESS, progress=0,
+                                message='导航服务已运行，开始前往航点')
         return True
 
     @staticmethod

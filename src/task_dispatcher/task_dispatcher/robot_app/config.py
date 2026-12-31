@@ -91,14 +91,18 @@ CLOUD_FILE_VOXEL_CELL = 1.00  # 点云详情下发体素降采样尺寸（米）
 CLOUD_FILE_MAX_POINTS = 100000  # 点云详情下发点数上限
 
 # ---------------- 避障距离配置 ----------------
-# App「AVOID:GET / AVOID:SET:<米>」读写；ego_planner_launch.py 启动规划服务时读取
-# 并覆盖 grid_map/obstacles_inflation。SET 成功后会尝试通过
-# /ego_planner_node/set_parameters 热更新（立即重建 fine 膨胀层），规划服务未运行时
-# 仅落盘、下次启动生效。最小 0.0 = 关闭膨胀（原始点云障碍仍保留）。
+# App「AVOID:GET」读取 PX4 原生避障参数 CP_DIST（-1 表示关闭，显示为 0）；
+# App「AVOID:SET:<米>」写入 PX4 CP_DIST（经 USB MAVLink，与建图启停脚本一致），
+# 同时兼容保留 avoidance.json（ego_planner_launch.py 启动时注入膨胀半径）。
 AVOID_CONFIG_PATH = '/home/cat/robot_app_data/avoidance.json'
 AVOID_RADIUS_DEFAULT = 0.0
 AVOID_RADIUS_MIN = 0.0
 AVOID_RADIUS_MAX = 5.0
+# PX4 参数读写助手（--get NAME 只读；NAME VALUE 写入并回读确认）
+PX4_PARAM_SCRIPT = '/home/cat/git/xtd2_ws/rkdrone_launch/scripts/px4_param_set.py'
+PX4_AVOID_PARAM = 'CP_DIST'
+AVOID_PX4_READ_TIMEOUT = 12.0
+AVOID_PX4_CACHE_TTL = 3.0
 # 规划器节点参数热更新（与 rkdrone_launch/launch/ego_planner_launch.py 一致）
 PLANNER_SET_PARAMS_SERVICE = '/ego_planner_node/set_parameters'
 PLANNER_INFLATION_PARAM = 'grid_map/obstacles_inflation'

@@ -10,12 +10,14 @@
 import copy
 import json
 import logging
+import time
 
 import rclpy
 import math
 import threading
 
 from geometry_msgs.msg import PoseWithCovarianceStamped
+from nav_msgs.msg import Odometry
 from px4_msgs.msg import BatteryStatus
 from px4_msgs.msg import FailsafeFlags
 from px4_msgs.msg import VehicleGlobalPosition
@@ -43,9 +45,14 @@ class Px4Telemetry:
         self._vehicle_status = None
         self._local_yaw = 0.0
 
-        # 位置：/pcl_pose 优先，PX4 本地位置兜底
+        # 位置：导航模式 /pcl_pose 优先，建图模式 /lio/odom 优先，PX4 本地位置兜底
         self._position = {'x': 0.0, 'y': 0.0, 'z': 0.0, 'd': 0.0}
         self._pcl_pose_seen = False
+        self._pcl_last_t = 0.0
+        self._odom = None
+        self._odom_last_t = 0.0
+        # 建图服务（build_map_drone）运行/启动中：建图模式直接使用 /lio/odom
+        self._mapping_mode = False
         self._local_pos = None
         self._pcl_pose_listeners = []
 
@@ -69,6 +76,9 @@ class Px4Telemetry:
             self._local_pos_cb, px4_qos)
         self.node.create_subscription(
             PoseWithCovarianceStamped, '/pcl_pose', self._pcl_pose_cb, pcl_qos)
+        # 建图模式（build_map_drone）无 /pcl_pose，直接使用 Super-LIO /lio/odom
+        self.node.create_subscription(
+            Odometry, '/lio/odom', self._lio_odom_cb, px4_qos)
 
         # App 遥测转发：聚合 JSON @10Hz（App 不直连 PX4 消息，与飞控版本解耦）
         # 独立节点 + 独立执行器线程：点云等大流量 DDS 传输阻塞主执行器时，遥测发布不受影响
@@ -123,6 +133,7 @@ class Px4Telemetry:
                          1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         with self._lock:
             self._pcl_pose_seen = True
+            self._pcl_last_t = time.monotonic()
             self._position['x'] = float(pose.position.x)
             self._position['y'] = float(pose.position.y)
             self._position['z'] = float(pose.position.z)
@@ -133,6 +144,32 @@ class Px4Telemetry:
                 callback(msg)
             except Exception as e:
                 logger.warning(f'/pcl_pose 监听回调失败: {e}')
+
+    def _lio_odom_cb(self, msg: Odometry):
+        with self._lock:
+            self._odom = msg
+            self._odom_last_t = time.monotonic()
+
+    def set_mapping_mode(self, mapping: bool):
+        """由服务状态刷新：建图服务运行/启动中时定位源切到 /lio/odom。"""
+        with self._lock:
+            self._mapping_mode = bool(mapping)
+
+    def has_fresh_pcl(self, max_age: float = 3.0) -> bool:
+        with self._lock:
+            return self._pcl_pose_seen and (time.monotonic() - self._pcl_last_t) <= max_age
+
+    def has_fresh_odom(self, max_age: float = 3.0) -> bool:
+        with self._lock:
+            return self._odom is not None and (time.monotonic() - self._odom_last_t) <= max_age
+
+    def has_fresh_localization(self, max_age: float = 5.0) -> bool:
+        """导航模式依赖 /pcl_pose 新鲜度；建图模式依赖 /lio/odom。"""
+        with self._lock:
+            mapping = self._mapping_mode
+        if mapping:
+            return self.has_fresh_odom(max_age)
+        return self.has_fresh_pcl(max_age)
 
     def _battery_cb(self, msg: BatteryStatus):
         with self._lock:
@@ -148,14 +185,18 @@ class Px4Telemetry:
 
     def _publish_telemetry(self):
         """聚合遥测为 JSON 发布，供 App 端解析（10Hz 定时）。"""
+        now = time.monotonic()
         with self._lock:
             vs = self._vehicle_status
             lp = self._local_pos
             gp = self._global_pos
             bat = self._battery
             ff = self._failsafe_flags
-            pcl_seen = self._pcl_pose_seen
+            pcl_seen = self._pcl_pose_seen and (now - self._pcl_last_t) <= 3.0
             pos = dict(self._position)
+            odom = self._odom
+            odom_fresh = odom is not None and (now - self._odom_last_t) <= 3.0
+            mapping = self._mapping_mode
             yaw_local = self._local_yaw
 
         def num(v):
@@ -165,6 +206,33 @@ class Px4Telemetry:
             except (TypeError, ValueError):
                 return 0.0
 
+        # 定位来源：建图模式只用 /lio/odom（避免误用上一轮导航残留的 /pcl_pose）；
+        # 导航模式优先新鲜 /pcl_pose，最后回退 PX4 本地位置
+        odom_pose = odom.pose.pose if odom is not None else None
+        odom_pos = odom_pose.position if odom_pose is not None else None
+        if mapping:
+            use_odom = odom_fresh
+            use_pcl = False
+        else:
+            use_pcl = pcl_seen
+            use_odom = not use_pcl and odom_fresh
+        if use_pcl:
+            px, py = num(pos['x']), num(pos['y'])
+            hdg = num(pos['d'])
+            src = 'pcl_pose'
+        elif use_odom and odom_pos is not None:
+            px, py = num(odom_pos.x), num(odom_pos.y)
+            oq = odom_pose.orientation
+            oyaw = math.atan2(2.0 * (oq.w * oq.z + oq.x * oq.y),
+                              1.0 - 2.0 * (oq.y * oq.y + oq.z * oq.z))
+            hdg = num(oyaw)
+            src = 'lio_odom'
+        else:
+            px = num(lp.x) if lp is not None else 0.0
+            py = num(lp.y) if lp is not None else 0.0
+            hdg = num(yaw_local)
+            src = 'px4_local' if lp is not None else 'none'
+
         # current_filtered_a 在部分 px4_msgs 版本缺失/改名时回退 current_a
         cur = num(getattr(bat, 'current_filtered_a', bat.current_a)) if bat is not None else 0.0
         payload = {
@@ -173,13 +241,14 @@ class Px4Telemetry:
             'fs': bool(vs.failsafe) if vs is not None else False,
             'lat': num(gp.lat) if gp is not None else 0.0,
             'lon': num(gp.lon) if gp is not None else 0.0,
-            'x': num(pos['x']) if pcl_seen else (num(lp.x) if lp is not None else 0.0),
-            'y': num(pos['y']) if pcl_seen else (num(lp.y) if lp is not None else 0.0),
-            # NED z（向下为正），App 端取 -z 为相对高度；pcl z 由 /robot_app/pcl_pose 单独转发
+            'x': px,
+            'y': py,
+            # NED z（向下为正），App 端取 -z 为相对高度；pcl/odom z 由各自话题转发
             'z': num(lp.z) if lp is not None else 0.0,
             'vx': num(lp.vx) if lp is not None else 0.0,
             'vy': num(lp.vy) if lp is not None else 0.0,
-            'hdg': num(pos['d']) if pcl_seen else num(yaw_local),
+            'hdg': hdg,
+            'pos_source': src,
             'bat': num(bat.remaining) if bat is not None else -1.0,
             'chg': bool(bat is not None and cur > 0.0),
         }
@@ -199,7 +268,6 @@ class Px4Telemetry:
             self._telemetry_pub.publish(m)
             self._pub_seq += 1
             if self._pub_seq % 100 == 1:  # 约10秒一条心跳日志：App链路中断时用于核对机载发布是否持续
-                src = 'pcl_pose' if pcl_seen else ('px4_local' if lp is not None else 'none')
                 px4_ok = '正常' if vs is not None else '无数据'
                 self.node.get_logger().info(
                     f'遥测发布心跳 seq={self._pub_seq} arming={payload["arming"]} '
@@ -227,9 +295,19 @@ class Px4Telemetry:
         return arming == VehicleStatus.ARMING_STATE_DISARMED
 
     def get_position(self):
-        """当前位置：优先 /pcl_pose，未收到时回退 PX4 本地位置。"""
+        """当前位置：建图模式优先 /lio/odom，导航模式优先新鲜 /pcl_pose，回退 PX4 本地位置。"""
+        now = time.monotonic()
         with self._lock:
-            if self._pcl_pose_seen:
+            if self._mapping_mode:
+                if self._odom is not None and (now - self._odom_last_t) <= 3.0:
+                    odom = self._odom
+                    p = odom.pose.pose.position
+                    q = odom.pose.pose.orientation
+                    yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                                     1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+                    return {'x': float(p.x), 'y': float(p.y),
+                            'z': float(p.z), 'd': float(yaw)}
+            elif self._pcl_pose_seen and (now - self._pcl_last_t) <= 3.0:
                 return dict(self._position)
             if self._local_pos is not None:
                 return {

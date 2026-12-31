@@ -67,7 +67,7 @@ except ImportError:  # 未安装算法接口包时仅禁用 ALGO:* 指令
 try:
     from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
     from rcl_interfaces.srv import SetParameters
-except ImportError:  # rcl_interfaces 缺失时禁用避障参数热更新
+except ImportError:  # rcl_interfaces 缺失时禁用规划器膨胀半径同步
     Parameter = ParameterType = ParameterValue = SetParameters = None
 
 try:
@@ -165,11 +165,13 @@ class RobotAppServiceNode(Node):
         if AlgoControl is not None:
             self.algo_client = self.create_client(AlgoControl, '/algo_control')
 
-        # 避障半径热更新客户端（ego_planner 节点标准参数服务）
+        # 避障：显示/设置以 PX4 原生 CP_DIST 为准；ego_planner 膨胀半径仅做兼容同步
         self.avoid_param_client = None
         if SetParameters is not None:
             self.avoid_param_client = self.create_client(
                 SetParameters, config.PLANNER_SET_PARAMS_SERVICE)
+        self._px4_avoid_cache_at = 0.0
+        self._px4_avoid_cache_r = None
 
         cb_group = ReentrantCallbackGroup()
         self.service = self.create_service(
@@ -284,6 +286,73 @@ class RobotAppServiceNode(Node):
         return False, '未知 PLATFORM 指令: ' + action
 
     # ------------------------------------------------------------ 避障距离配置
+    @staticmethod
+    def _run_px4_param(args, timeout):
+        """调用 PX4 参数助手（USB MAVLink），返回 (成功, 标准输出/错误)。"""
+        script = config.PX4_PARAM_SCRIPT
+        if not os.path.isfile(script):
+            return False, f'PX4 参数脚本不存在: {script}'
+        try:
+            proc = subprocess.run(['python3', script] + list(args),
+                                  capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False, 'PX4 参数通道超时'
+        except Exception as exc:
+            return False, str(exc)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or '').strip()
+            return False, detail or f'PX4 参数脚本退出码 {proc.returncode}'
+        return True, (proc.stdout or '').strip()
+
+    def _read_px4_avoid_radius(self):
+        """读取 PX4 CP_DIST（-1 表示关闭，折算为 0）；失败返回 None。"""
+        now = time.monotonic()
+        if (self._px4_avoid_cache_r is not None and
+                now - self._px4_avoid_cache_at < config.AVOID_PX4_CACHE_TTL):
+            return self._px4_avoid_cache_r
+        ok, out = self._run_px4_param(
+            ['--get', config.PX4_AVOID_PARAM], config.AVOID_PX4_READ_TIMEOUT)
+        if not ok:
+            self.get_logger().warning(f'读取 PX4 避障参数失败: {out}')
+            return None
+        try:
+            value = float(out.splitlines()[-1].strip())
+        except (ValueError, IndexError):
+            self.get_logger().warning(f'PX4 避障参数回包无法解析: {out!r}')
+            return None
+        radius = 0.0 if value < 0.0 else value
+        radius = max(config.AVOID_RADIUS_MIN, min(config.AVOID_RADIUS_MAX, radius))
+        self._px4_avoid_cache_r = radius
+        self._px4_avoid_cache_at = now
+        return radius
+
+    def _write_px4_avoid_radius(self, radius):
+        """写入 PX4 CP_DIST（0 关闭时写 -1），返回 (成功, 说明)。"""
+        target = -1.0 if radius <= 0.0 else radius
+        ok, out = self._run_px4_param(
+            [config.PX4_AVOID_PARAM, f'{target:.2f}'],
+            config.AVOID_PX4_READ_TIMEOUT + 8.0)
+        self._px4_avoid_cache_at = 0.0
+        self._px4_avoid_cache_r = None
+        return ok, out
+
+    def ego_planner_not_ready_reason(self) -> str:
+        """基于话题/定位判断导航是否真正就绪；返回空串表示已就绪。"""
+        if config.SIM_MODE:
+            return ''
+        if unit_state(config.UNIT_EGO_PLANNER) != 'active':
+            return '服务未启动'
+        try:
+            if self.count_publishers(config.PLAN_PATH_SRC_TOPIC) <= 0:
+                return '规划话题未就绪'
+            if self.count_subscribers('/goal_pose_3d') <= 0:
+                return '目标话题未就绪'
+        except Exception:
+            return '话题状态未知'
+        if not self.telemetry.has_fresh_pcl(5.0):
+            return '定位未就绪'
+        return ''
+
     def _push_avoid_inflation(self, radius):
         """调用 ego_planner 参数服务热更新 grid_map 膨胀半径。
 
@@ -317,23 +386,23 @@ class RobotAppServiceNode(Node):
         return 'failed', reason or '规划节点拒绝参数'
 
     def _handle_avoid(self, parts):
-        """AVOID:GET / AVOID:SET:<米>：读取/保存避障半径，并热更新规划器膨胀半径。"""
+        """AVOID:GET / AVOID:SET:<米>：以 PX4 原生 CP_DIST 为准读取/设置避障距离。"""
         action = parts[1].upper() if len(parts) > 1 else 'GET'
         if action == 'GET':
-            r = config.AVOID_RADIUS_DEFAULT
-            try:
-                with open(config.AVOID_CONFIG_PATH, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                r = float(data.get('radius', r))
-                r = max(config.AVOID_RADIUS_MIN, min(config.AVOID_RADIUS_MAX, r))
-            except Exception:
-                pass
+            live_r = self._read_px4_avoid_radius()
+            if live_r is None:
+                r = config.AVOID_RADIUS_DEFAULT
+                source = 'px4_unavailable'
+            else:
+                r = live_r
+                source = 'px4'
             return True, json.dumps({
                 'radius': round(r, 2),
                 'min': config.AVOID_RADIUS_MIN,
                 'max': config.AVOID_RADIUS_MAX,
                 'default': config.AVOID_RADIUS_DEFAULT,
-                'applies': 'hot_update',
+                'source': source,
+                'applies': 'px4_cp_dist',
                 'hot_update': True,
             }, ensure_ascii=False)
         if action == 'SET':
@@ -347,6 +416,10 @@ class RobotAppServiceNode(Node):
                 return False, (f'避障距离超出范围 {config.AVOID_RADIUS_MIN}~'
                                f'{config.AVOID_RADIUS_MAX}m: {r}')
             r = round(r, 2)
+            ok, detail = self._write_px4_avoid_radius(r)
+            if not ok:
+                return False, f'设置 PX4 避障距离失败: {detail}'
+            # 兼容保留 avoidance.json（ego_planner 启动时注入膨胀半径）并尝试热更新
             try:
                 parent = os.path.dirname(config.AVOID_CONFIG_PATH)
                 if parent:
@@ -356,18 +429,10 @@ class RobotAppServiceNode(Node):
                     json.dump({'radius': r, 'updated': time.time()}, f)
                 os.replace(tmp, config.AVOID_CONFIG_PATH)
             except Exception as exc:
-                return False, '保存避障配置失败: ' + str(exc)
-            label = '0.00m（关闭避障膨胀）' if r <= 0.0 else f'{r:.2f}m'
-            hot_state, hot_msg = self._push_avoid_inflation(r)
-            if hot_state == 'updated':
-                return True, f'避障距离已设为 {label}，热更新已生效'
-            if hot_state == 'unavailable':
-                return True, (f'避障距离已设为 {label}，规划服务未运行，'
-                              '将在下次启动规划服务时生效')
-            if hot_state == 'unsupported':
-                return True, f'避障距离已设为 {label}，将在下次启动规划服务时生效'
-            return False, (f'避障距离已保存为 {label}，但热更新失败'
-                           f'（{hot_msg}），将在下次启动规划服务时生效')
+                self.get_logger().warning(f'保存避障配置失败: {exc}')
+            self._push_avoid_inflation(r)
+            label = '关闭' if r <= 0.0 else f'{r:.2f}m'
+            return True, f'避障距离已设为 {label}（PX4 CP_DIST 已写入并回读确认）'
         return False, '未知 AVOID 指令: ' + action
 
     # ------------------------------------------------------------ 航点存储
@@ -653,6 +718,10 @@ class RobotAppServiceNode(Node):
         if action == 'status':
             state = unit_state(unit)
             if state == 'active':
+                if unit == config.UNIT_EGO_PLANNER:
+                    reason = self.ego_planner_not_ready_reason()
+                    if reason:
+                        return True, '启动中'
                 return True, '运行中'
             if state in ('activating', 'reloading', 'refreshing'):
                 return True, '启动中'
@@ -661,9 +730,10 @@ class RobotAppServiceNode(Node):
             return True, '已停止'
         if action not in ('start', 'stop', 'restart'):
             return False, '未知 SERVICE 操作: ' + action
-        # 导航服务（ego_planner）全局仅允许在 disarm（未解锁）状态下启停，禁止空中关闭/现场重启
-        if unit == config.UNIT_EGO_PLANNER and not self.telemetry.is_disarmed():
-            return False, '仅允许在未解锁(disarm)状态下启停导航服务'
+        # 导航/建图服务全局仅允许在 disarm（未解锁）状态下启停，禁止空中关闭/现场重启
+        if unit in (config.UNIT_EGO_PLANNER, config.UNIT_BUILD_MAP) \
+                and not self.telemetry.is_disarmed():
+            return False, '仅允许在未解锁(disarm)状态下启停导航/建图服务'
         # 启停可能耗时较久（互斥服务停止、雷达待机等）：后台执行并立即返回，
         # 进度由 /robot_app/service_state 状态码（2 启动中 / 3 停止中）持续上报
         threading.Thread(target=self._run_service_action,
@@ -688,7 +758,8 @@ class RobotAppServiceNode(Node):
             if config.SIM_MODE and unit == config.UNIT_EGO_PLANNER:
                 results.append('%s:已跳过(仿真导航常驻)' % unit)
                 continue
-            if unit == config.UNIT_EGO_PLANNER and not self.telemetry.is_disarmed():
+            if unit in (config.UNIT_EGO_PLANNER, config.UNIT_BUILD_MAP) \
+                    and not self.telemetry.is_disarmed():
                 results.append('%s:已跳过(仅允许disarm状态启停)' % unit)
                 continue
             ok, msg = systemctl(action, unit)
@@ -830,6 +901,8 @@ class RobotAppServiceNode(Node):
     def _handle_task(self, parts, raw):
         sub = parts[1].upper() if len(parts) > 1 else ''
         if sub == 'EXEC':
+            if self.mapping.is_running():
+                return False, '建图任务执行中，请先结束建图后再执行导航任务'
             payload = raw.split(':', 2)[2] if raw.count(':') >= 2 else ''
             try:
                 task_data = json.loads(payload) if payload else {}
@@ -933,6 +1006,8 @@ class RobotAppServiceNode(Node):
     def _handle_map(self, parts, raw=None):
         sub = parts[1].upper() if len(parts) > 1 else ''
         if sub == 'START':
+            if self.cruise.is_executing:
+                return False, '导航任务执行中，请先结束导航任务后再开始建图'
             name = ''
             if raw is not None and raw.count(':') >= 2:
                 name = raw.split(':', 2)[2].strip()
@@ -945,9 +1020,13 @@ class RobotAppServiceNode(Node):
                 (False, '建图任务未受理（已有任务在执行）')
         if sub == 'STOP':
             aborted = self.mapping.stop()
+            if aborted and not self.telemetry.is_disarmed():
+                return True, f'已请求结束建图任务 {aborted}，将等待落地加锁后再保存地图'
             return (True, f'已结束建图任务 {aborted}，正在处理并保存') if aborted else \
                 (False, '无在建图任务')
         if sub == 'EXEC':
+            if self.cruise.is_executing:
+                return False, '导航任务执行中，请先结束导航任务后再开始建图'
             # MAP:EXEC:<task_id>：离线执行平台下发的建图任务（任务号与地图信息已存储）
             task_id = raw.split(':', 2)[2].strip() if raw is not None and raw.count(':') >= 2 else ''
             if not task_id:
@@ -1302,12 +1381,21 @@ class RobotAppServiceNode(Node):
 
     def publish_service_state(self):
         items = []
+        mapping_active = False
         for unit in config.SERVICE_UNITS:
             if config.SIM_MODE and unit == config.UNIT_EGO_PLANNER:
                 code = 1  # 仿真导航常驻运行
             else:
                 code = state_code(unit)
+                if unit == config.UNIT_EGO_PLANNER and code == 1 \
+                        and self.ego_planner_not_ready_reason():
+                    # systemd 已 active 但话题/定位未就绪：按启动中上报，避免误报运行中
+                    code = 2
+            if unit == config.UNIT_BUILD_MAP:
+                mapping_active = code in (1, 2)
             items.append('%s=%d' % (unit, code))
+        # 同步遥测位置源：建图模式直接使用 /lio/odom，导航模式使用 /pcl_pose
+        self.telemetry.set_mapping_mode(mapping_active)
         if config.SIM_MODE:
             items.append('sim=1')
         self.state_pub.publish(String(data=';'.join(items)))

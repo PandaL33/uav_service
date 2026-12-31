@@ -160,7 +160,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private int wpIndex;
     private boolean navTmpMode;
     private boolean hasTempPoint;
-    private float navHeight = 3f;
+    private float navHeight = 2f;
     private float navYaw = 0f;
     private long lastBackAt;
 
@@ -1259,8 +1259,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         }
         if (video) {
             attachPlayerToMini();
-        } else if (miniCollapsed && mini2Type == 0) {
-            attachPlayerToMain();
+            if (playerView != null) playerView.setVisibility(View.VISIBLE);
+        } else if (playerView != null && page == PAGE_CONSOLE) {
+            // 小窗收起或切到非视频内容时隐藏播放器，避免 SurfaceView 叠在地图/点云背景上
+            playerView.setVisibility(View.GONE);
         }
         if (mini2Type == 3 && !mini2Collapsed && ros2 != null && online) {
             redrawRealtimeClouds();
@@ -1501,9 +1503,12 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             }
         }
         if (cam) attachPlayerToMain();
-        // 始终保留播放器视图，缓冲/追帧时不切走，避免露出背景底图造成闪烁
-        playerView.setVisibility(View.VISIBLE);
-        videoPlaceholder.setVisibility(View.GONE);
+        // 仅视频页或小窗视频展开时显示播放器；其余场景显式隐藏，避免叠到点云/地图背景
+        boolean playerVisible = cam || (showMini2 && mini2Type == 0 && !mini2Collapsed);
+        if (playerView != null) {
+            playerView.setVisibility(playerVisible ? View.VISIBLE : View.GONE);
+        }
+        if (videoPlaceholder != null) videoPlaceholder.setVisibility(View.GONE);
         if (tvMapFull != null) tvMapFull.setText(cam ? "⛶ 大屏" : "🗗 小窗");
         updateMapControlsVisibility();
     }
@@ -2083,7 +2088,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     /** 遥测头部导航服务启停按钮状态：全局仅允许在 disarm（未解锁）状态下操作 */
     private void refreshTeleNavToggle(int egoCode) {
         if (tvTeleNavState == null || btnTeleNavToggle == null) return;
-        boolean building = isServiceActive(teleBuildCode());
+        int buildCode = teleBuildCode();
+        boolean building = buildCode == 1;
+        boolean buildPending = buildCode == 2 || buildCode == 3;
         if (simMode) {
             tvTeleNavState.setText(building ? "建图运行中" : "导航运行中");
             tvTeleNavState.setTextColor(0xFF53E08A);
@@ -2094,12 +2101,18 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             return;
         }
         boolean busy = teleNavBusy || egoCode == 2 || egoCode == 3;
-        boolean running = isServiceActive(egoCode);
+        // 运行中仅认 code==1；code==2 为 systemd 已起但话题/定位未就绪，仍属启动中
+        boolean running = egoCode == 1;
+        boolean pending = egoCode == 2 || egoCode == 3;
         boolean disarmed = isDisarmed();
         boolean enabled = !busy && disarmed;
-        tvTeleNavState.setText(building ? "建图运行中"
-                : (running ? "导航运行中" : "导航已停止"));
-        tvTeleNavState.setTextColor((building || running) ? 0xFF53E08A : 0xFF98A2B3);
+        String navText = building ? "建图运行中"
+                : (buildPending ? "建图" + serviceStateText(buildCode)
+                : (running ? "导航运行中"
+                : (pending ? "导航" + serviceStateText(egoCode) : "导航已停止")));
+        tvTeleNavState.setText(navText);
+        tvTeleNavState.setTextColor((building || running) ? 0xFF53E08A
+                : ((buildPending || pending) ? 0xFFF5B942 : 0xFF98A2B3));
         btnTeleNavToggle.setText(busy ? serviceStateText(egoCode) : (running ? "停止导航" : "启动导航"));
         btnTeleNavToggle.setBackgroundResource(running ? R.drawable.bg_btn_primary : R.drawable.bg_btn_dark);
         btnTeleNavToggle.setEnabled(enabled);
@@ -2831,7 +2844,8 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             }
             return;
         }
-        quickEgoRunning = isServiceActive(state);
+        // 仅 code==1 视为运行中；code==2 启动中、code==3 停止中保持忙碌态
+        quickEgoRunning = state == 1;
         if (quickEgoProgress != null) {
             quickEgoProgress.setVisibility(state == 2 || state == 3 ? View.VISIBLE : View.GONE);
         }
@@ -2840,8 +2854,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                     + (statusText != null && !statusText.isEmpty() ? statusText : serviceStateText(state)));
         }
         if (quickEgoBtn != null) {
-            quickEgoBtn.setText(quickEgoRunning ? "停止" : "启动");
-            boolean canOp = !quickEgoBusy && isDisarmed();
+            quickEgoBtn.setText(state == 2 ? "启动中…" : (state == 3 ? "停止中…"
+                    : (quickEgoRunning ? "停止" : "启动")));
+            boolean canOp = !quickEgoBusy && isDisarmed() && state != 2 && state != 3;
             quickEgoBtn.setEnabled(canOp);
             quickEgoBtn.setAlpha(canOp ? 1f : 0.45f);
         }
@@ -2909,7 +2924,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 quickLocStatus.setText(String.format(Locale.US,
                         "定位: /lio/odom · X %.2fm · Y %.2fm", t.posX, t.posY));
             } else {
-                quickLocStatus.setText("定位未就绪：请启动 ego_planner 并接收 /pcl_pose");
+                quickLocStatus.setText("定位未就绪：建图模式需 /lio/odom，导航模式需 /pcl_pose");
             }
         }
         if (quickRecordBtn != null) {
@@ -2925,7 +2940,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 && (t.posSource == 1 || t.posSource == 2)
                 && !Float.isNaN(t.posX) && !Float.isNaN(t.posY);
         if (!valid) {
-            toast("需要启动 ego_planner 并接收 /pcl_pose 后再记录当前位置");
+            toast("需要定位就绪（建图模式 /lio/odom，导航模式 /pcl_pose）后再记录当前位置");
             return;
         }
         float nx = metersToNorm(t.posX);
@@ -5404,6 +5419,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                 return;
             }
             int code = (simMode && "ego_planner".equals(unitName)) ? 1 : stateRaw;
+            Integer prevCode = serviceCodes.get(unitName);
             serviceCodes.put(unitName, code);
             boolean running = isServiceActive(code);
             Boolean prev = serviceRunning.put(unit, running);
@@ -5412,6 +5428,13 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             // 退出 ego_planner 或建图服务开始/停止时清空黄色飞行轨迹与规划轨迹
             if ("build_map_drone".equals(unit) && was != running) {
                 clearEgoRouteOnViews();
+                // 建图启停脚本会改写 PX4 CP_DIST（启动约 30s 后开 1m，停止时关 -1），同步显示
+                syncAvoidConfigFromDevice();
+                if (running) {
+                    ui.postDelayed(() -> {
+                        if (!destroyFlag) syncAvoidConfigFromDevice();
+                    }, 35000);
+                }
             } else if ("ego_planner".equals(unit) && was && !running) {
                 clearEgoRouteOnViews();
             }
@@ -5419,6 +5442,11 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
             if ("ego_planner".equals(unit) && !quickEgoBusy
                     && (quickEgoStatus != null || quickEgoBtn != null)) {
                 applyQuickEgoUi(code, null);
+            }
+            // 导航服务就绪（进入 code==1）时同步一次机身实际避障参数，避免显示旧配置值
+            if ("ego_planner".equals(unit) && code == 1
+                    && (prevCode == null || prevCode != 1)) {
+                syncAvoidConfigFromDevice();
             }
         });
     }

@@ -148,7 +148,7 @@ class PcdPublisher:
             payload = {
                 'id': int(getattr(msg, 'traj_id', 0)),
                 'n': len(pts),
-                'p': [[round(float(x), 2), round(float(y), 2), round(float(z), 2)]
+                'p': [[round(float(x), 4), round(float(y), 4), round(float(z), 4)]
                       for x, y, z in pts],
             }
             self.plan_path_pub.publish(String(data=json.dumps(payload, separators=(',', ':'))))

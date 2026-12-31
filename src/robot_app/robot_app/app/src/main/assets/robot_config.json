@@ -27,7 +27,7 @@
   },
   "control": {
     "takeoffHeightM": 1.0,
-    "defaultTaskHeightM": 3.0,
+    "defaultTaskHeightM": 2.0,
     "navHeightMin": 0,
     "navHeightMax": 200
   },

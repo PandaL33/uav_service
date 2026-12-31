@@ -150,6 +150,23 @@ class MappingManager:
                 self._abort_cleanup(task_id, '建图任务已中止')
                 return
 
+            # 保存点云会清空 Super-LIO 实时配准地图并使定位失效：空中点终止时先继续采集，
+            # 等待落地加锁后再保存并停止服务，避免空中丢定位/丢建图数据
+            if (self._stop_requested and self._stop_should_save and self.map_name
+                    and not self.telemetry.is_disarmed()):
+                logger.warning(f'建图任务 {task_id} 在空中请求保存，等待落地加锁后再保存')
+                self.events.publish(task_id, TaskEvent.IN_PROGRESS,
+                                    message='空中不保存地图，等待降落后上锁再保存…')
+                while not self.telemetry.is_disarmed():
+                    if not self._stop_should_save:
+                        break
+                    time.sleep(1.0)
+                if not self._stop_should_save:
+                    self._abort_cleanup(task_id, '建图任务已中止（未保存）')
+                    return
+                self.events.publish(task_id, TaskEvent.IN_PROGRESS,
+                                    message='已落地加锁，开始保存地图')
+
             # 未填写地图名称：当做测试，不落盘、不归档、不发布到地图管理
             if not self.map_name:
                 logger.info(f'建图任务 {task_id} 未填写地图名称，按测试处理（不保存）')

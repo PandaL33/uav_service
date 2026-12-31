@@ -83,7 +83,7 @@ public class FlyMapView extends View {
     private boolean hasTemp = false;
     private float tempX;
     private float tempY;
-    private float tempHeight = 3f;
+    private float tempHeight = 2f;
     private float tempYaw = 0f;
     private OnPointPickListener pickListener;
     /** 取点手势：按下确定航点位置，拖拽方向确定偏航角 */
