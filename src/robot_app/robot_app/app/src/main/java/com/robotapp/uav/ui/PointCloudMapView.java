@@ -24,9 +24,12 @@ import java.util.Locale;
  */
 public class PointCloudMapView extends View {
 
-    /** 取点回调：nx/ny 为相对视图的归一化坐标（0~1，原点左上）。 */
+    /**
+     * 取点回调：nx/ny 为相对视图的归一化坐标（0~1，原点左上）；
+     * yawDeg 为按下拖拽方向确定的 ENU 偏航角（度，0°=+X 东），单击未拖拽时为 Float.NaN。
+     */
     public interface OnPointPickListener {
-        void onPointPick(float nx, float ny);
+        void onPointPick(float nx, float ny, float yawDeg);
     }
 
     private float[] cloud;      // x,y,z 三元组平铺
@@ -59,6 +62,10 @@ public class PointCloudMapView extends View {
     // 取点与临时航点标记
     private boolean pickMode;
     private OnPointPickListener pickListener;
+    /** 取点手势：按下确定航点位置，拖拽方向确定偏航角 */
+    private float pickDownX, pickDownY;
+    private float pickDownNX, pickDownNY;
+    private boolean pickDragging;
     private boolean hasTemp;
     private float tempNX, tempNY, tempH;
     private float tempYaw;
@@ -209,6 +216,8 @@ public class PointCloudMapView extends View {
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 if (multiTouch) return true;
+                // 取点模式下单指拖拽用于确定航点偏航角，不再旋转视角
+                if (pickMode) return true;
                 // 单指旋转：dx 横向偏航、dy 纵向俯仰（distanceX/Y = 旧点-新点，取反向使画面跟随手指）
                 // 俯仰允许 0°（水平视角）~90°（正俯视）
                 yawDeg -= dx * 0.35f;
@@ -241,12 +250,10 @@ public class PointCloudMapView extends View {
                     float ny = n[1];
                     // 仅允许在点云世界范围内取点：范围外点击忽略，
                     // 避免归一化坐标被钳到 0/1 后读数固定为 ±MAP_RANGE_M
-                    float wx = (nx - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-                    float wy = (ny - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
-                    if (wx < minX || wx > minX + worldW || wy < minY || wy > minY + worldH) {
+                    if (!inCloudRange(nx, ny)) {
                         return true;
                     }
-                    pickListener.onPointPick(nx, ny);
+                    pickListener.onPointPick(nx, ny, Float.NaN);
                     return true;
                 }
                 return super.onSingleTapUp(e);
@@ -797,6 +804,23 @@ public class PointCloudMapView extends View {
         }
     }
 
+    /** 归一化坐标是否落在点云世界范围内 */
+    private boolean inCloudRange(float nx, float ny) {
+        if (cloud == null || pointCount <= 0 || scale <= 0f) return false;
+        float wx = (nx - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        float wy = (ny - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        return wx >= minX && wx <= minX + worldW && wy >= minY && wy <= minY + worldH;
+    }
+
+    /** 由两点归一化坐标求世界 ENU 方向角（度，0°=+X 东，逆时针为正） */
+    private float worldYawBetween(float nx1, float ny1, float nx2, float ny2) {
+        float wx1 = (nx1 - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        float wy1 = (ny1 - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        float wx2 = (nx2 - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        float wy2 = (ny2 - 0.5f) * 2f * RobotConfig.MAP_RANGE_M;
+        return (float) Math.toDegrees(Math.atan2(wy2 - wy1, wx2 - wx1));
+    }
+
     /** 屏幕坐标 -> 共享归一化坐标（±MAP_RANGE_M 米帧）：反投影到 z=0 地面平面。 */
     private float[] screenToNorm(float sx, float sy) {
         updateCamera();
@@ -1094,7 +1118,7 @@ public class PointCloudMapView extends View {
                     42f, 96f, info);
         }
         String viewName = viewMode == 0 ? "全图" : (viewMode == 1 ? "跟随设备" : "机头朝上");
-        canvas.drawText((pickMode ? "点击取点 · " : "")
+        canvas.drawText((pickMode ? "按下拖拽定偏航 · " : "")
                 + "单指旋转 · 双指缩放/平移 · 双击复位 · 视角:" + viewName, 42f, 144f, info);
     }
 
@@ -1132,6 +1156,52 @@ public class PointCloudMapView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         scaleDetector.onTouchEvent(event);
         int action = event.getActionMasked();
+        // 取点模式单指手势：按下确定航点位置并预览标记，拖拽方向确定偏航角，抬起提交
+        if (pickMode && event.getPointerCount() == 1 && !multiTouch) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                pickDownX = event.getX();
+                pickDownY = event.getY();
+                pickDragging = false;
+                float[] n = screenToNorm(pickDownX, pickDownY);
+                pickDownNX = n[0];
+                pickDownNY = n[1];
+                if (inCloudRange(pickDownNX, pickDownNY)) {
+                    tempNX = pickDownNX;
+                    tempNY = pickDownNY;
+                    hasTemp = true;
+                    dirty = true;
+                    invalidate();
+                }
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (inCloudRange(pickDownNX, pickDownNY)) {
+                    float dx = event.getX() - pickDownX;
+                    float dy = event.getY() - pickDownY;
+                    if (!pickDragging && Math.hypot(dx, dy) > 8f) pickDragging = true;
+                    if (pickDragging) {
+                        float[] nu = screenToNorm(event.getX(), event.getY());
+                        tempYaw = worldYawBetween(pickDownNX, pickDownNY, nu[0], nu[1]);
+                        dirty = true;
+                        invalidate();
+                    }
+                }
+            } else if (action == MotionEvent.ACTION_UP) {
+                if (pickDragging && inCloudRange(pickDownNX, pickDownNY)) {
+                    float[] nu = screenToNorm(event.getX(), event.getY());
+                    tempYaw = worldYawBetween(pickDownNX, pickDownNY, nu[0], nu[1]);
+                    tempNX = pickDownNX;
+                    tempNY = pickDownNY;
+                    hasTemp = true;
+                    pickDragging = false;
+                    dirty = true;
+                    invalidate();
+                    if (pickListener != null) pickListener.onPointPick(tempNX, tempNY, tempYaw);
+                    return true;
+                }
+                pickDragging = false;
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                pickDragging = false;
+            }
+        }
         if (action == MotionEvent.ACTION_DOWN) {
             multiTouch = false;
             hasMulti = false;

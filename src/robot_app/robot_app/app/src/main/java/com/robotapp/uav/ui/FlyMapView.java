@@ -42,7 +42,11 @@ import androidx.annotation.Nullable;
 public class FlyMapView extends View {
 
     public interface OnPointPickListener {
-        void onPick(float x, float y);
+        /**
+         * 取点回调：x/y 为归一化坐标；yawDeg 为按下拖拽方向确定的偏航角
+         * （ENU 度，0°=+X 东），单击未拖拽时为 Float.NaN（保持原偏航角不变）。
+         */
+        void onPick(float x, float y, float yawDeg);
     }
 
     public static final int LAYER_CAMPUS = 0;
@@ -82,6 +86,10 @@ public class FlyMapView extends View {
     private float tempHeight = 3f;
     private float tempYaw = 0f;
     private OnPointPickListener pickListener;
+    /** 取点手势：按下确定航点位置，拖拽方向确定偏航角 */
+    private float pickDownX, pickDownY;
+    private float pickDownNX, pickDownNY;
+    private boolean pickDragging;
 
     public FlyMapView(Context context) {
         super(context);
@@ -294,6 +302,17 @@ public class FlyMapView extends View {
         return Math.max(0f, Math.min(1f, v));
     }
 
+    /** 屏幕坐标 -> 当前地图层归一化坐标 */
+    private float[] pickNorm(float sx, float sy) {
+        if (layer == LAYER_SATELLITE) {
+            float k = currentK();
+            float[] off = satelliteOffset(getWidth(), getHeight(), k);
+            return new float[]{clamp01((sx - off[0]) / k), clamp01((sy - off[1]) / k)};
+        }
+        return new float[]{clamp01(sx / Math.max(1, getWidth())),
+                clamp01(sy / Math.max(1, getHeight()))};
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (layer == LAYER_SATELLITE && !pickMode) {
@@ -301,19 +320,54 @@ public class FlyMapView extends View {
             handled = gestures.onTouchEvent(event) || handled;
             return handled || super.onTouchEvent(event);
         }
-        if (pickMode && event.getAction() == MotionEvent.ACTION_UP) {
-            float nx;
-            float ny;
-            if (layer == LAYER_SATELLITE) {
-                float k = currentK();
-                float[] off = satelliteOffset(getWidth(), getHeight(), k);
-                nx = clamp01((event.getX() - off[0]) / k);
-                ny = clamp01((event.getY() - off[1]) / k);
-            } else {
-                nx = clamp01(event.getX() / Math.max(1, getWidth()));
-                ny = clamp01(event.getY() / Math.max(1, getHeight()));
+        if (pickMode) {
+            // 地图标注航点：按下处为航点位置，拖拽方向为偏航角（屏幕 x 右 y 下 -> ENU 逆时针为正）
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                pickDownX = event.getX();
+                pickDownY = event.getY();
+                pickDragging = false;
+                float[] n = pickNorm(pickDownX, pickDownY);
+                pickDownNX = n[0];
+                pickDownNY = n[1];
+                tempX = pickDownNX;
+                tempY = pickDownNY;
+                hasTemp = true;
+                invalidate();
+                return true;
             }
-            if (pickListener != null) pickListener.onPick(nx, ny);
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = event.getX() - pickDownX;
+                float dy = event.getY() - pickDownY;
+                if (!pickDragging && Math.hypot(dx, dy) > dp(8f)) pickDragging = true;
+                if (pickDragging) {
+                    tempYaw = (float) Math.toDegrees(Math.atan2(-dy, dx));
+                    invalidate();
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                float dx = event.getX() - pickDownX;
+                float dy = event.getY() - pickDownY;
+                boolean dragged = pickDragging || Math.hypot(dx, dy) > dp(8f);
+                float yawOut = Float.NaN;
+                if (dragged) {
+                    yawOut = (float) Math.toDegrees(Math.atan2(-dy, dx));
+                    tempYaw = yawOut;
+                }
+                tempX = pickDownNX;
+                tempY = pickDownNY;
+                hasTemp = true;
+                pickDragging = false;
+                invalidate();
+                if (pickListener != null) pickListener.onPick(tempX, tempY, yawOut);
+                return true;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                pickDragging = false;
+                invalidate();
+                return true;
+            }
             return true;
         }
         return super.onTouchEvent(event);

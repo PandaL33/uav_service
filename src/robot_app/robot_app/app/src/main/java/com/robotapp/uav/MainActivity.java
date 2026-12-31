@@ -1643,9 +1643,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
                     (ok, msg) -> toast(msg != null && !msg.isEmpty() ? msg : (ok ? "机载已保存" : "同步失败")));
         });
 
-        // 航图取点后关闭取点模式；点云图保持取点模式，可连续点击变更位置
-        flyMap.setOnPointPickListener((x, y) -> onMapPointPicked(x, y, false));
-        cloudMap.setOnPointPickListener((x, y) -> onMapPointPicked(x, y, true));
+        // 航图取点后关闭取点模式；点云图保持取点模式，可连续点击/拖拽变更位置与偏航
+        flyMap.setOnPointPickListener((x, y, yaw) -> onMapPointPicked(x, y, yaw, false));
+        cloudMap.setOnPointPickListener((x, y, yaw) -> onMapPointPicked(x, y, yaw, true));
 
         btnSvcCollect.setOnClickListener(v -> toggleService(RobotConfig.UNIT_COLLECT));
         btnSvcVideo.setOnClickListener(v -> toggleService(RobotConfig.UNIT_VIDEO));
@@ -1663,19 +1663,27 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private float tempY;
     private float tempYaw;
 
-    /** 航图/点云图取点回调：记录坐标、填入 X/Y 输入框并渲染标记 */
-    private void onMapPointPicked(float x, float y, boolean keepPick) {
+    /** 航图/点云图取点回调：记录坐标与偏航（拖拽方向，NaN 表示单击保持原偏航），填入输入框并渲染标记 */
+    private void onMapPointPicked(float x, float y, float yawDeg, boolean keepPick) {
         hasTempPoint = true;
         tempX = x;
         tempY = y;
         etNavX.setText(fmtM(mapToMeters(x)));
         etNavY.setText(fmtM(mapToMeters(y)));
+        if (!Float.isNaN(yawDeg)) {
+            navYaw = normalizeYaw(yawDeg);
+            if (etNavYaw != null) etNavYaw.setText(String.format(Locale.US, "%.0f", navYaw));
+        }
         updateTempPointRender();
         if (!keepPick) {
             flyMap.setPickMode(false);
             cloudMap.setPickMode(false);
         }
-        toast("已标注临时航点，可微调 X/Y/Z/偏航");
+        if (Float.isNaN(yawDeg)) {
+            toast("已标注临时航点，可微调 X/Y/Z/偏航");
+        } else {
+            toast(String.format(Locale.US, "已标注临时航点，偏航 %.0f°，可微调 X/Y/Z/偏航", navYaw));
+        }
     }
 
     /** 同步两幅地图的临时点渲染（标记均为绿色箭头，按偏航角指向） */
@@ -2616,9 +2624,10 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         map.setShowTf(false);
         map.setPickMode(true);
         map.setPadMarker(true);
-        map.setOnPointPickListener((x, y) -> {
+        map.setOnPointPickListener((x, y, yaw) -> {
             quickPicked.add(new TaskItem.Point(String.format(Locale.US, "P-%02d",
-                    quickPicked.size() + 1), false, x, y, autoAltitude(), 0f));
+                    quickPicked.size() + 1), false, x, y, autoAltitude(),
+                    Float.isNaN(yaw) ? 0f : normalizeDeg(yaw)));
             quickSelected = quickPicked.size() - 1; // 新增航点自动选中，便于 X/Y/Z 微调
             syncPickedToMap();
             refreshQuickSelection();
@@ -3000,7 +3009,7 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         if (quickRefresh != null) quickRefresh.run();
         if (quickTaskMap != null && quickSelected >= 0 && quickSelected < quickPicked.size()) {
             TaskItem.Point p = quickPicked.get(quickSelected);
-            quickTaskMap.setTempPoint(p.x, p.y, p.height);
+            quickTaskMap.setTempPoint(p.x, p.y, p.height, p.w);
         } else if (quickTaskMap != null) {
             quickTaskMap.clearTempPoint();
         }
