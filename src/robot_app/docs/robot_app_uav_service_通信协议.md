@@ -139,6 +139,7 @@ App 经 rosbridge `call_service` 调用（见 2.3），服务内解析分发；�
 | `SERVICE:<unit>:<start\|stop\|restart\|status>` | systemd 管理机载服务单元；`status` 查询运行状态 |
 | `ALGO:<algo_name>:<start\|stop>` | 调用 `/algo_control` 启停算法，等待超时 2s（未安装 multi_algo_interfaces 时拒绝） |
 | `MISSION:<pause\|resume\|stop>` | `pause`→悬停暂停、`resume`→续航、`stop`→停止任务（兼容保留；`MISSION:start` 已废弃，请用 `TASK:EXEC`） |
+| `AVOID:GET` / `AVOID:SET:<米>` | 避障距离以 PX4 原生 `CP_DIST` 为准：GET 经 USB MAVLink 读取，`<0` 折算为 0（关闭），读取失败返回 `source=px4_unavailable`；SET 校验 0~5m，写入并回读确认后兼容更新 `avoidance.json` 与 ego 膨胀半径（0 写入 `-1`） |
 | `TASKS:SAVE:<json>` / `TASKS:DEL:<id>` / `TASKS:LOAD` | 任务列表机载持久化（数据源 `/home/cat/robot_app_data/<md5>/task.json`，每张点云地图一份最新任务）；`DEL` 删除当前地图任务 |
 | `CLOUDS:DAYS` / `CLOUDS:LIST[:yyyy-MM-dd]` | 采集数据页数据源：扫描 `/home/cat/robot_app_data/<md5>/pcd` 目录返回日期树 / 点云文件列表（见 4.7） |
 | `CLOUD:GET` | 将累计已采点云（`/grid_map/occupancy_inflate/web_processed` 逐帧累加）分块发布到 `/robot_app/grid_pcd`（见 4.8） |
@@ -178,20 +179,30 @@ App 经 rosbridge `call_service` 调用（见 2.3），服务内解析分发；�
 | `points[].x/y/z` | 航点 ENU 坐标（米），z 为高度 |
 | `points[].d` | 偏航角（弧度），无要求填 0 |
 
-App 侧由任务归一化坐标（0~1）转换：`x_m = (nx - 0.5) * 2 * MAP_RANGE_M`（MAP_RANGE_M=80），y 同理；`z` 取航点高度（0 时用默认 30m）。服务端兼容原 uav_service 格式 `{"cruises":[{"pos":{...}}]}`。
+App 侧由任务归一化坐标（0~1）转换：`x_m = (nx - 0.5) * 2 * MAP_RANGE_M`（MAP_RANGE_M=80），y 同理；`z` 取航点高度，App 新建航点默认 2.0m（`robot_config.json` 的 `defaultTaskHeightM`）。服务端兼容原 uav_service 格式 `{"cruises":[{"pos":{...}}]}`。
 
-执行流程：上报 STARTED → 切位置模式 → 启动 ego_planner → 逐航点 `/goal_pose_3d`（0.4m 到达阈值，10s 停滞判不可达）→ 同一航点重试 3 次后跳过、连续 3 个航点不可达则中止返航 → 全部完成后原生降落 → **点云归档** → 上报 COMPLETED。HOVER 暂停的任务停靠在当前航点。
+执行流程：上报 STARTED → 切位置模式 → 启动或复用 ego_planner → 逐航点 `/goal_pose_3d`（0.4m 到达阈值，10s 停滞判不可达）→ 同一航点重试 3 次后跳过、连续 3 个航点不可达则中止返航 → 全部完成后原生降落 → 等待地面加锁 → 点云归档 → 上报 COMPLETED → 退出导航。HOVER 暂停的任务停靠在当前航点。
 
-**任务结束点云归档**（`pcd_archive.py`，不启动/停止 `build_map_drone`）：
+任务/导航安全约束：
 
-1. 尽力调用 `/map_save`，让建图节点把当前点云落盘到 `config.PCD_FILE_PATH`（服务不可用/超时则跳过，按已有文件归档）；
+- 建图任务运行中拒绝 `TASK:EXEC`；巡航任务执行中拒绝 `MAP:START`。
+- 仅首次启动导航需要地面加锁；导航已运行时允许空中复用，便于换任务或返航。
+- 巡航任务只有在**地面加锁（disarm）**时才保存点云并退出 `ego_planner`；空中终止或换任务时保持导航运行、不保存点云（保存会清空 Super-LIO 实时配准地图并使定位失效）。
+- `ego_planner` 与 `build_map_drone` 仅允许在地面加锁状态启停；空中禁止关闭或重启。
+
+**任务结束点云归档**（`pcd_archive.py`，仅地面加锁时执行，不启动/停止 `build_map_drone`）：
+
+1. 调用 `/map_save`，让建图节点把当前点云落盘到 `config.PCD_FILE_PATH`（服务不可用/超时则跳过，按已有文件归档）；
 2. 将点云复制到 `config.PCD_ARCHIVE_DIR/{yyyy-MM}/{yyyy-MM-dd}/point_cloud_<yyyyMMdd_HHmmss>.pcd`，默认
    `/home/cat/robot_app_data/<md5(3dmap.pcd)>/pcd/2026-11/2026-11-19/point_cloud_20261119_102530.pcd`；
 3. 归档成功时 COMPLETED 事件带 `cloudPath`，失败时带 `cloudError`（任务状态不受影响）。
+   空中终止不执行归档，消息中说明“未在地面加锁，点云未保存，导航保持运行”。
 
 ### 4.5 `MAP:START[:<名称>]` 建图任务（手动飞模式）
 
 流程：启动 `build_map_drone.service`（fast_lio 采集）→ 等待人工遥控解锁起飞（`takeoff_time>0` 且 arming=2，每 10s 输出等待日志）→ 人工飞行采集 → 等待人工降落（arming=1 且 `takeoff_time==0`，每 10s 输出等待日志）→ 调 `/map_save` 落盘 → 停采集服务 → **点云处理** → 解析 PCD（0.15m 体素降采样，上限 24 万点）→ 经 `/robot_app/pcd_map` 发布 → **地图归档** → 上报 COMPLETED。
+
+`MAP:START` 在巡航任务执行中会被拒绝；`MAP:STOP` 若飞机仍在空中，会先保持采集并发布 IN_PROGRESS「空中不保存地图，等待降落后上锁再保存…」，落地加锁后再执行 `/map_save`、停止采集与后续处理；地面加锁时立即保存。建图服务同样只允许在地面加锁状态启停。
 
 **点云处理**（`map_manager.process_map_data()`，仿 uav_service `point_cloud_manager.process_point_cloud_data` 的处理部分；失败上报 ABORTED）：
 
@@ -352,7 +363,7 @@ App 端交互（地图→已标注航点）：点击航点框弹出可滑动列�
 
 ### 5.1 `/robot_app/service_state`（服务运行状态）
 
-格式：分号分隔的键值对，值 `1`=运行中、`0`=已停止；每 2s 发布一次。
+格式：分号分隔的键值对，值 `0`=已停止、`1`=运行中、`2`=启动中、`3`=停止中；每 2s 发布一次。
 
 ```
 cam_control=1;microxrce-agent=1;ego_planner=0;build_map_drone=0
@@ -360,7 +371,9 @@ cam_control=1;microxrce-agent=1;ego_planner=0;build_map_drone=0
 
 服务单元：采集 `build_map_drone`、图传 `cam_control`、定位 `microxrce-agent`、导航 `ego_planner`（原 `task_dispatcher` 单元已移除）。
 
-App 逐单元回调 `onServiceState(unit, running)`，驱动「采集数据」页的服务开关 UI。
+`ego_planner` 运行状态按实际就绪条件判定：systemd active + `/planning/bspline` 有发布者 + `/goal_pose_3d` 有订阅者 + 定位数据新鲜（导航 `/pcl_pose`，建图 `/lio/odom`）；未全部满足时即使 systemd active 也上报 `2`（启动中）。
+
+App 逐单元回调 `onServiceState(unit, code)`，按 `1/2/3` 驱动导航运行 / 启动中 / 停止中状态及服务开关 UI。
 
 ### 5.2 `/robot_app/task_event`（任务状态事件，替代原 MQTT 任务回执）
 
@@ -410,19 +423,20 @@ robot_app_service 订阅 PX4 uORB 话题后聚合为单条 JSON（App 不接触 
 ```json
 {"arming": 2, "nav": 14, "fs": false, "chg": false, "bat": 0.82,
  "lat": 24.612154, "lon": 118.035902, "x": 12.3, "y": -4.5, "z": -30.0,
- "vx": 1.2, "vy": -0.4, "hdg": 0.74}
+ "vx": 1.2, "vy": -0.4, "hdg": 0.74, "pos_source": "pcl_pose"}
 ```
 
 | 字段 | 含义 |
 |---|---|
 | `arming` / `nav` / `fs` | PX4 解锁状态 / 导航状态 / 失控保护标志 |
 | `chg` / `bat` | 充电标志 / 电池电量（0~1，优先 `current_filtered_a`，NaN 回退 `current_a`） |
-| `x/y/z` | PX4 局部位置（米，z 为 NED 下高度取负前的原值） |
+| `x/y/z` | 定位位置（米）。建图模式取 `/lio/odom`；导航模式优先新鲜 `/pcl_pose`，否则回退 `/lio/odom` 或 PX4 局部位置；`z` 为 NED 下高度取负前的原值 |
 | `vx/vy` | 速度（米/秒） |
 | `hdg` | 航向（弧度） |
 | `lat/lon` | 全局经纬度（度） |
+| `pos_source` | 当前位置来源：`pcl_pose` / `lio_odom` / `px4_local` / `none` |
 
-App 优先使用 `/robot_app/pcl_pose` 的 x/y/z（与 SLAM/点云同帧），未收到时回退本话题；航向优先 `hdg`，异常时由姿态四元数解算。
+App 端按 `pos_source` 区分导航与建图定位源：建图服务运行（code 1/2）时使用 `/lio/odom`，导航模式使用 3s 内新鲜的 `/pcl_pose`，未就绪时显示未定位，不再把 (0,0) 当作有效位置。
 
 ### 5.4 `/mission_event`（ego_planner 上报，仅机载内部观测）
 

@@ -43,6 +43,12 @@ robot_app/
 3. 同步后直接运行/打包。Gradle 使用 `gradle/wrapper/gradle-wrapper.properties`
    中配置的国内镜像；如无法访问可改回 `https://services.gradle.org/distributions/gradle-8.7-bin.zip`。
 
+### 构建产物命名（重要）
+
+仓库根目录的 `robot_app_sim_YYYYMMDD.apk` 仅为历史沿用文件名，**不是 Mock 仿真客户端**：
+其中 `useMockClient=false`，`robot_config.json` 使用真实机载 rosbridge / RTSP 地址，
+`classes.dex` 与同源码 debug 包一致，可直接安装到真机遥控器。后续统一改名之前，以本文说明为准。
+
 ### 演示模式
 
 `RobotConfig.USE_MOCK_CLIENT = true` 时使用 `MockUavRos2Client`：
@@ -61,8 +67,12 @@ robot_app/
 
 机载端由 `task_dispatcher` 内的 App 节点（源码 `task_dispatcher/task_dispatcher/robot_app/`）
 提供服务，运行在 RK3588 上，直接对接 PX4、ego_planner 与 build_map_drone，并响应 App 的
-`/robot_app/command` 请求、发布 `/robot_app/service_state`（格式 `unit=1;unit=0`）
-与 `/robot_app/task_event`（任务状态 JSON）。
+`/robot_app/command` 请求、发布 `/robot_app/service_state`（格式 `unit=0|1|2|3`，分别表示
+已停止 / 运行中 / 启动中 / 停止中）与 `/robot_app/task_event`（任务状态 JSON）。
+
+导航 `ego_planner` 的运行状态以实际就绪条件判定：systemd active + `/planning/bspline` 有发布者
++ `/goal_pose_3d` 有订阅者 + 定位数据新鲜（导航读 `/pcl_pose`，建图读 `/lio/odom`）；未全部满足时
+状态码上报 `2`（启动中），App 按 `1/2/3` 显示运行中 / 启动中 / 停止中。
 
 旧独立包 `robot_app_service` 已清理删除，不再是单独 colcon 包或 systemd 服务；接口包
 `robot_app_interfaces` 保留在 `uav_service/src/robot_app/robot_app_interfaces`。部署与构建
@@ -72,6 +82,14 @@ robot_app/
 App 启动任务独立于平台：`TASK:EXEC:<json>` 仅经机载 `task_dispatcher` 执行，不依赖平台通道；
 任务完成后仅由 `PcdArchiver` 本地归档到机载 `data/pcd`，不上传平台。采集数据页仅用于浏览、
 预览、删除这些机载本地归档点云（状态显示“本地归档”）。
+
+安全操作约束：
+
+- 巡航任务仅在**地面加锁（disarm）**时调用 `/map_save` 归档点云并退出 `ego_planner`；
+  空中终止/换任务保持导航运行、不保存点云（保存会清空 Super-LIO 实时配准地图并使定位失效）。
+- 建图任务空中请求保存时，先保持采集，等待落地加锁后再保存地图并停止服务。
+- 巡航与建图任务互斥：建图运行中拒绝 `TASK:EXEC`，巡航运行中拒绝 `MAP:START`。
+- `ego_planner` 与 `build_map_drone` 仅允许在地面加锁状态启停；空中禁止关闭或重启。
 
 建议以 systemd 方式常驻（`task_dispatcher.service`）；ROS_DOMAIN_ID 需与
 uXRCE-DDS Agent 一致，并确保遥控器与 RK3588 网络互通。
@@ -95,11 +113,15 @@ App 调用 `/robot_app/command`，`command` 字段：
 | `TASKS:SAVE:<json>` / `TASKS:LOAD` | 任务 JSON 持久化 |
 | `POWER:on\|off` | 整栈启动 / 停止 |
 | `MODE:manual\|auto` | 模式切换（转发 `/uav_command`） |
-| `AVOID:GET` / `AVOID:SET:<米>` | 读取/设置避障半径（0~5m，App 0.25m 步进，0=关闭；读不到配置按关闭处理） |
+| `AVOID:GET` / `AVOID:SET:<米>` | 读取/设置 PX4 原生避障距离 `CP_DIST`（0~5m，App 0.25m 步进；0=关闭写入 `-1`；GET 经 USB MAVLink 读取，`<0` 折算显示为 0，读取失败返回 `source=px4_unavailable`，不再伪造 1m；SET 回读确认后兼容更新 `avoidance.json`） |
 | `ESTOP` | 急停并终止任务 |
 
 服务单元映射：采集 `build_map_drone`、图传 `cam_control`、定位 `microxrce-agent`、
 导航 `ego_planner`。
+
+避障参数读写依赖 `rkdrone_launch/scripts/px4_param_set.py`（经 USB MAVLink `/dev/ttyACM0` 操作
+`CP_DIST`）；机载需存在 `/home/cat/git/xtd2_ws/rkdrone_launch` 路径（若仓库位于
+`XTDrone2_ego_planner/rkdrone_launch`，需为其建立软链）。
 
 ### 故障排查：rosbridge 报 `Address already in use`
 
