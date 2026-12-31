@@ -212,7 +212,19 @@ class PlatformBridge:
             self._write_deleted_locked(deleted)
             catalog = self._read_catalog()
             if tid in catalog:
+                target = catalog.get(tid)
+                target_ident = None
+                if isinstance(target, dict):
+                    target_ident = self._task_identity(
+                        self._upgrade_app_task(target.get('app_task') or {}))
                 del catalog[tid]
+                if target_ident is not None:
+                    for old_id, old_rec in list(catalog.items()):
+                        if not isinstance(old_rec, dict):
+                            continue
+                        old_task = self._upgrade_app_task(old_rec.get('app_task') or {})
+                        if self._task_identity(old_task) == target_ident:
+                            catalog.pop(old_id, None)
                 self._write_catalog(catalog)
             self._sync_tasks_to_current_map_locked(catalog)
         logger.info(f'App 已删除平台下发任务: {tid}')
@@ -386,6 +398,22 @@ class PlatformBridge:
         return json.dumps(key, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
 
     @classmethod
+    def _task_identity(cls, task):
+        """平台任务身份：按类型+任务名+地图判定同一任务（忽略 taskId/内容）。
+
+        平台重复下发同一任务时可能生成新 taskId，且航线内容随 schema 升级或微调
+        会与旧记录签名不同，仅凭内容签名会残留多条；按身份合并更新到原有条目。
+        """
+        t = task or {}
+        kind = str(t.get('task_kind') or ('buildmap' if t.get('buildMap') else 'cruise')).strip()
+        name = str(t.get('name') or t.get('taskName') or '').strip()
+        map_name = str(t.get('map') or t.get('mapName') or '').strip()
+        map_fid = str(t.get('mapFileId') or '').strip()
+        if not name and not map_name:
+            return json.dumps([kind, map_fid], ensure_ascii=False, separators=(',', ':'))
+        return json.dumps([kind, name, map_name], ensure_ascii=False, separators=(',', ':'))
+
+    @classmethod
     def _upgrade_app_task(cls, task):
         """兼容升级旧版平台任务投影：旧格式 points 为 ENU 米 {x,y,z,d}，补齐 App 字段。"""
         t = dict(task or {})
@@ -490,14 +518,16 @@ class PlatformBridge:
                 self._write_deleted_locked(deleted)
             catalog = self._read_catalog()
             sig = self._task_content_signature(app_task)
-            # 平台重连补发/重复下发同一内容但换了 taskId：只保留最新一条，避免 App 列表重复
+            ident = self._task_identity(app_task)
+            # 平台重发同一任务（可能换 taskId 或内容微调）：按身份合并更新到原有条目
             for old_id, old_rec in list(catalog.items()):
                 if str(old_id) == task_id or not isinstance(old_rec, dict):
                     continue
-                old_app = old_rec.get('app_task') or {}
-                if self._task_content_signature(old_app) == sig:
+                old_app = self._upgrade_app_task(old_rec.get('app_task') or {})
+                if (self._task_content_signature(old_app) == sig
+                        or self._task_identity(old_app) == ident):
                     catalog.pop(old_id, None)
-                    logger.info(f'平台任务去重：{task_id} 与 {old_id} 内容相同，替换旧记录')
+                    logger.info(f'平台任务合并：{task_id} 更新原有条目 {old_id}')
             catalog[task_id] = {
                 'taskId': task_id,
                 'mapFileId': body.get('mapFileId', ''),
@@ -647,13 +677,33 @@ class PlatformBridge:
         platform_tasks = []
         platform_ids = set()
         platform_sigs = set()
+        platform_idents = set()
         deleted_ids = self._read_deleted_locked()
+        # 同一身份（类型+名称+地图）存在多条历史记录时只保留最新下发的一条
+        newest_by_ident = {}
+        for tid, rec in catalog.items():
+            if not isinstance(rec, dict):
+                continue
+            rec_task = self._upgrade_app_task(rec.get('app_task') or {})
+            ident = self._task_identity(rec_task)
+            try:
+                rec_ts = int(rec.get('updated_ts') or rec_task.get('saved_ts') or 0)
+            except (TypeError, ValueError):
+                rec_ts = 0
+            prev = newest_by_ident.get(ident)
+            if prev is None or rec_ts > prev[1]:
+                newest_by_ident[ident] = (str(tid), rec_ts)
         for tid, rec in catalog.items():
             tid = str(tid)
             if tid in deleted_ids:
                 continue
+            if not isinstance(rec, dict):
+                continue
             app_task = rec.get('app_task') or {}
             t = self._upgrade_app_task(app_task)
+            ident = self._task_identity(t)
+            if newest_by_ident.get(ident, (tid, 0))[0] != tid:
+                continue
             # 同一内容平台重复下发/历史遗留不同 taskId：列表中只保留一条
             sig = self._task_content_signature(t)
             if sig in platform_sigs:
@@ -671,6 +721,7 @@ class PlatformBridge:
                 resolved = md5
             t['map_md5'] = resolved
             platform_sigs.add(sig)
+            platform_idents.add(ident)
             platform_ids.add(str(t.get('id') or tid))
             platform_tasks.append(t)
         # 平台离线建图任务（BuildMap）同步到 App 任务列表
@@ -681,9 +732,10 @@ class PlatformBridge:
                         continue
                     bt = self._offline_build_task_to_app(rec, md5)
                     bsig = self._task_content_signature(bt)
-                    if bsig in platform_sigs:
+                    if bsig in platform_sigs or self._task_identity(bt) in platform_idents:
                         continue
                     platform_sigs.add(bsig)
+                    platform_idents.add(self._task_identity(bt))
                     platform_ids.add(str(bt.get('id') or ''))
                     platform_tasks.append(bt)
         except Exception as e:
