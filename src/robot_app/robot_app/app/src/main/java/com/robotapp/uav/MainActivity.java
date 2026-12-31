@@ -279,8 +279,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
     private TextView tvSpeed;
     private TextView tvHeading;
     private TextView tvCoord;
-    /** 遥测面板底部：建图服务/导航服务状态 */
-    private TextView tvTeleSvc;
     /** 遥测面板头部：导航服务（ego_planner）状态与启停切换按钮 */
     private TextView tvTeleNavState;
     private TextView btnTeleNavToggle;
@@ -623,7 +621,6 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         tvSpeed = findViewById(R.id.tv_speed);
         tvHeading = findViewById(R.id.tv_heading);
         tvCoord = findViewById(R.id.tv_coord);
-        tvTeleSvc = findViewById(R.id.tv_tele_svc);
         tvTeleNavState = findViewById(R.id.tv_tele_nav_state);
         btnTeleNavToggle = findViewById(R.id.btn_tele_nav_toggle);
         btnTeleNavToggle.setOnClickListener(v -> toggleTeleNavService());
@@ -2068,25 +2065,27 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         refreshTeleServiceStatus();
     }
 
-    /** 遥测面板底部展示建图服务（build_map_drone）与导航服务（ego_planner）状态（含启动中/停止中） */
+    /** 刷新遥测头部导航/建图服务状态（底部状态行已移除，状态统一在右上角显示） */
     private void refreshTeleServiceStatus() {
-        if (tvTeleSvc == null) return;
-        int build = serviceCodes.containsKey(RobotConfig.UNIT_COLLECT)
-                ? serviceCodes.get(RobotConfig.UNIT_COLLECT)
-                : (Boolean.TRUE.equals(serviceRunning.get(RobotConfig.UNIT_COLLECT)) ? 1 : 0);
         int ego = simMode ? 1 : (serviceCodes.containsKey("ego_planner")
                 ? serviceCodes.get("ego_planner")
                 : (Boolean.TRUE.equals(serviceRunning.get("ego_planner")) ? 1 : 0));
-        tvTeleSvc.setText("建图服务: " + serviceStateText(build)
-                + " · 导航服务: " + serviceStateText(ego));
         refreshTeleNavToggle(ego);
+    }
+
+    /** 建图服务（build_map_drone）状态码 */
+    private int teleBuildCode() {
+        return serviceCodes.containsKey(RobotConfig.UNIT_COLLECT)
+                ? serviceCodes.get(RobotConfig.UNIT_COLLECT)
+                : (Boolean.TRUE.equals(serviceRunning.get(RobotConfig.UNIT_COLLECT)) ? 1 : 0);
     }
 
     /** 遥测头部导航服务启停按钮状态：全局仅允许在 disarm（未解锁）状态下操作 */
     private void refreshTeleNavToggle(int egoCode) {
         if (tvTeleNavState == null || btnTeleNavToggle == null) return;
+        boolean building = isServiceActive(teleBuildCode());
         if (simMode) {
-            tvTeleNavState.setText("导航: 运行中");
+            tvTeleNavState.setText(building ? "建图运行中" : "导航运行中");
             tvTeleNavState.setTextColor(0xFF53E08A);
             btnTeleNavToggle.setText("仿真常驻");
             btnTeleNavToggle.setBackgroundResource(R.drawable.bg_btn_primary);
@@ -2098,8 +2097,9 @@ public class MainActivity extends AppCompatActivity implements UavRos2Client.Lis
         boolean running = isServiceActive(egoCode);
         boolean disarmed = isDisarmed();
         boolean enabled = !busy && disarmed;
-        tvTeleNavState.setText("导航: " + serviceStateText(egoCode));
-        tvTeleNavState.setTextColor(running ? 0xFF53E08A : 0xFF98A2B3);
+        tvTeleNavState.setText(building ? "建图运行中"
+                : (running ? "导航运行中" : "导航已停止"));
+        tvTeleNavState.setTextColor((building || running) ? 0xFF53E08A : 0xFF98A2B3);
         btnTeleNavToggle.setText(busy ? serviceStateText(egoCode) : (running ? "停止导航" : "启动导航"));
         btnTeleNavToggle.setBackgroundResource(running ? R.drawable.bg_btn_primary : R.drawable.bg_btn_dark);
         btnTeleNavToggle.setEnabled(enabled);
